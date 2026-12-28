@@ -19,9 +19,12 @@ from starlette.datastructures import UploadFile
 
 from app.config import Settings
 from app.deps import (
+    AuthContext,
     get_app_settings,
     get_job_queue,
-    require_user_id_when_supabase_configured,
+    get_supabase_client,
+    require_auth_context_when_supabase_configured,
+    resolve_effective_user_id,
 )
 from app.schemas.avatar import (
     HEX_COLOR_PATTERN,
@@ -32,7 +35,7 @@ from app.schemas.avatar import (
 )
 from app.services.job_queue import JobQueue
 from app.services.smplx_pipeline import get_inference_runtime_info
-from app.services.supabase_client import validate_storage_owner_prefix
+from app.services.supabase_client import SupabaseClient, validate_storage_owner_prefix
 
 router = APIRouter(prefix="/avatars", tags=["avatars"])
 
@@ -170,7 +173,8 @@ async def reconstruct_avatar_endpoint(
     background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_app_settings),
     job_queue: JobQueue = Depends(get_job_queue),
-    auth_user_id: UUID | None = Depends(require_user_id_when_supabase_configured),
+    supabase: SupabaseClient = Depends(get_supabase_client),
+    auth: AuthContext = Depends(require_auth_context_when_supabase_configured),
 ) -> AvatarJobResponse:
     """사진(선택) 및 신체 치수로 비동기 3D 아바타 복원 Job을 생성한다."""
     content_type = (request.headers.get("content-type") or "").lower()
@@ -218,7 +222,7 @@ async def reconstruct_avatar_endpoint(
             detail="application/json 또는 multipart/form-data 요청만 지원합니다.",
         )
 
-    effective_user_id = auth_user_id if auth_user_id is not None else user_id
+    effective_user_id = resolve_effective_user_id(auth.user_id, user_id, settings, supabase)
 
     if source_image_path is not None:
         try:
@@ -237,10 +241,12 @@ async def reconstruct_avatar_endpoint(
                 detail=str(exc),
             ) from exc
 
+    token_kwargs = {"access_token": auth.access_token} if auth.access_token is not None else {}
     job = await job_queue.create_job(
         measurements,
         user_id=effective_user_id,
         source_image_path=source_image_path,
+        **token_kwargs,
     )
     background_tasks.add_task(
         job_queue.process_job,
@@ -251,6 +257,7 @@ async def reconstruct_avatar_endpoint(
         skin_tone_override=skin_tone_override,
         source_image_path=source_image_path,
         user_id=effective_user_id,
+        **token_kwargs,
     )
     return job
 
@@ -289,10 +296,11 @@ async def get_inference_runtime_endpoint(
 async def get_avatar_job_endpoint(
     job_id: UUID,
     job_queue: JobQueue = Depends(get_job_queue),
-    auth_user_id: UUID | None = Depends(require_user_id_when_supabase_configured),
+    auth: AuthContext = Depends(require_auth_context_when_supabase_configured),
 ) -> AvatarJobResponse:
     """비동기 복원 Job의 진행 상태 및 완료 결과를 조회한다."""
-    job = await job_queue.get_job(job_id, user_id=auth_user_id)
+    token_kwargs = {"access_token": auth.access_token} if auth.access_token is not None else {}
+    job = await job_queue.get_job(job_id, user_id=auth.user_id, **token_kwargs)
     if job is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

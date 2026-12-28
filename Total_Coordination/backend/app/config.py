@@ -32,6 +32,11 @@ class Settings(BaseSettings):
         default=None,
         alias="SUPABASE_SERVICE_ROLE_KEY",
     )
+    supabase_anon_key: str | None = Field(default=None, alias="SUPABASE_ANON_KEY")
+    supabase_rls_passthrough: bool = Field(
+        default=True,
+        alias="SUPABASE_RLS_PASSTHROUGH",
+    )
     supabase_storage_bucket: str = Field(
         default="avatar-uploads",
         alias="SUPABASE_STORAGE_BUCKET",
@@ -62,19 +67,57 @@ class Settings(BaseSettings):
         ge=1024,
         le=25 * 1024 * 1024,
     )
+    rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+    rate_limit_window_seconds: int = Field(
+        default=60,
+        alias="RATE_LIMIT_WINDOW_SECONDS",
+        ge=1,
+        le=3600,
+    )
+    rate_limit_reconstruct_max_requests: int = Field(
+        default=10,
+        alias="RATE_LIMIT_RECONSTRUCT_MAX_REQUESTS",
+        ge=1,
+        le=1000,
+    )
+    rate_limit_api_max_requests: int = Field(
+        default=120,
+        alias="RATE_LIMIT_API_MAX_REQUESTS",
+        ge=1,
+        le=10000,
+    )
+    trust_proxy_headers: bool = Field(default=False, alias="TRUST_PROXY_HEADERS")
+    log_format: Literal["json", "text"] = Field(default="json", alias="LOG_FORMAT")
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
+        default="INFO",
+        alias="LOG_LEVEL",
+    )
 
-    @field_validator("supabase_url", "supabase_service_role_key", "smplx_model_dir", mode="before")
+    @field_validator(
+        "supabase_url",
+        "supabase_service_role_key",
+        "supabase_anon_key",
+        "smplx_model_dir",
+        mode="before",
+    )
     @classmethod
     def _empty_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
-    @field_validator("inference_mode", mode="before")
+    @field_validator("inference_mode", "log_format", mode="before")
     @classmethod
-    def _normalize_inference_mode(cls, value: object) -> object:
+    def _normalize_lowercase_literal(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
         return value
 
     @field_validator("cors_origins", mode="before")
@@ -98,6 +141,14 @@ class Settings(BaseSettings):
     @property
     def supabase_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def allow_unauthenticated_user_id_fallback(self) -> bool:
+        return (not self.supabase_configured) and (not self.is_production)
 
 
 @lru_cache(maxsize=1)

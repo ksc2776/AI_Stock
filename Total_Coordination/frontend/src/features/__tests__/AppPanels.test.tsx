@@ -230,6 +230,34 @@ describe('App UI panels & store integration', () => {
     });
   });
 
+  it('displays Korean 429 rate-limit alert when saving an outfit fails with HTTP 429', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ detail: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: '저장된 코디' }));
+    await user.click(screen.getByRole('button', { name: '코디 저장' }));
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert');
+      expect(
+        alerts.some(
+          (el) =>
+            el.tagName === 'P' &&
+            el.textContent?.includes(
+              '코디 저장 실패: 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (HTTP 429)',
+            ),
+        ),
+      ).toBe(true);
+    });
+  });
+
   it('forwards completed avatarJobId in saveOutfit request body', async () => {
     const completedJobId = '11111111-1111-4111-8111-111111111111';
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

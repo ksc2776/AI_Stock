@@ -83,12 +83,31 @@ class SupabaseClient:
         assert self.settings.supabase_url is not None
         return self.settings.supabase_url.rstrip("/")
 
-    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        assert self.settings.supabase_service_role_key is not None
-        headers = {
-            "apikey": self.settings.supabase_service_role_key,
-            "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
-        }
+    def _headers(
+        self,
+        extra: dict[str, str] | None = None,
+        *,
+        access_token: str | None = None,
+        use_service_role: bool = False,
+    ) -> dict[str, str]:
+        if (
+            not use_service_role
+            and self.settings.supabase_rls_passthrough
+            and access_token
+            and access_token.strip()
+        ):
+            apikey = self.settings.supabase_anon_key or self.settings.supabase_service_role_key
+            assert apikey is not None
+            headers = {
+                "apikey": apikey,
+                "Authorization": f"Bearer {access_token.strip()}",
+            }
+        else:
+            assert self.settings.supabase_service_role_key is not None
+            headers = {
+                "apikey": self.settings.supabase_service_role_key,
+                "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
+            }
         if extra:
             headers.update(extra)
         return headers
@@ -110,10 +129,18 @@ class SupabaseClient:
             return None
 
         url = f"{self._base_url()}/auth/v1/user"
+        apikey = self.settings.supabase_anon_key or self.settings.supabase_service_role_key
+        assert apikey is not None
         try:
             response = await self._client.get(
                 url,
-                headers=self._headers({"Authorization": f"Bearer {access_token}"}),
+                headers=self._headers(
+                    {
+                        "apikey": apikey,
+                        "Authorization": f"Bearer {access_token.strip()}",
+                    },
+                    use_service_role=True,
+                ),
             )
             if response.status_code == 200:
                 payload = response.json()
@@ -137,6 +164,8 @@ class SupabaseClient:
         object_path: str,
         data: bytes,
         content_type: str = "image/jpeg",
+        *,
+        access_token: str | None = None,
     ) -> str:
         """사용자 이미지를 Private 버킷에 업로드한다."""
         safe_path = sanitize_storage_path(object_path)
@@ -156,7 +185,8 @@ class SupabaseClient:
                 {
                     "Content-Type": content_type,
                     "x-upsert": "true",
-                }
+                },
+                access_token=access_token,
             ),
         )
         response.raise_for_status()
@@ -168,6 +198,7 @@ class SupabaseClient:
         *,
         user_id: UUID | None = None,
         max_bytes: int | None = None,
+        access_token: str | None = None,
     ) -> bytes | None:
         """Private 버킷에서 소유권 검증 후 이미지를 다운로드한다 (미존재 시 None)."""
         safe_path = validate_storage_owner_prefix(object_path, user_id)
@@ -183,20 +214,39 @@ class SupabaseClient:
 
         encoded_path = quote(safe_path, safe="/")
         url = f"{self._base_url()}/storage/v1/object/{self.bucket}/{encoded_path}"
-        response = await self._client.get(url, headers=self._headers())
-        if response.status_code == 404:
-            return None
-        response.raise_for_status()
-        if len(response.content) > limit:
-            raise ValueError("다운로드 이미지가 최대 허용 크기를 초과했습니다.")
-        if not response.content:
-            return None
-        return response.content
+        async with self._client.stream(
+            "GET",
+            url,
+            headers=self._headers(access_token=access_token),
+        ) as response:
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+
+            raw_length = response.headers.get("content-length")
+            if raw_length is not None:
+                try:
+                    content_length = int(raw_length)
+                except ValueError:
+                    content_length = None
+                if content_length is not None and content_length > limit:
+                    raise ValueError("다운로드 이미지가 최대 허용 크기를 초과했습니다.")
+
+            buf = bytearray()
+            async for chunk in response.aiter_bytes():
+                buf.extend(chunk)
+                if len(buf) > limit:
+                    raise ValueError("다운로드 이미지가 최대 허용 크기를 초과했습니다.")
+            if not buf:
+                return None
+            return bytes(buf)
 
     async def create_signed_url(
         self,
         object_path: str,
         expires_in: int | None = None,
+        *,
+        access_token: str | None = None,
     ) -> dict[str, Any]:
         """Private 버킷 객체에 대한 만료형 Signed URL을 생성한다 (최대 900초)."""
         safe_path = sanitize_storage_path(object_path)
@@ -217,7 +267,10 @@ class SupabaseClient:
         response = await self._client.post(
             url,
             json={"expiresIn": ttl},
-            headers=self._headers({"Content-Type": "application/json"}),
+            headers=self._headers(
+                {"Content-Type": "application/json"},
+                access_token=access_token,
+            ),
         )
         response.raise_for_status()
         payload = response.json()
@@ -240,6 +293,7 @@ class SupabaseClient:
         user_id: UUID | None = None,
         source_image_path: str | None = None,
         measurements_json: dict[str, Any] | None = None,
+        access_token: str | None = None,
     ) -> AvatarJobResponse:
         """복원 Job 상태를 저장/갱신한다."""
         if not self.is_configured:
@@ -277,7 +331,8 @@ class SupabaseClient:
                 {
                     "Content-Type": "application/json",
                     "Prefer": "resolution=merge-duplicates,return=minimal",
-                }
+                },
+                access_token=access_token,
             ),
         )
         response.raise_for_status()
@@ -290,6 +345,7 @@ class SupabaseClient:
         job_id: UUID,
         *,
         user_id: UUID | None = None,
+        access_token: str | None = None,
     ) -> AvatarJobResponse | None:
         """복원 Job 상태를 조회한다 (user_id 지정 시 소유자 격리)."""
         if job_id in self._memory_jobs:
@@ -307,7 +363,7 @@ class SupabaseClient:
         response = await self._client.get(
             url,
             params=params,
-            headers=self._headers(),
+            headers=self._headers(access_token=access_token),
         )
         response.raise_for_status()
         rows = response.json()
@@ -373,7 +429,12 @@ class SupabaseClient:
             return [item for item in items if item.category == category]
         return items
 
-    async def list_outfits(self, user_id: UUID | None = None) -> list[SavedOutfitRecord]:
+    async def list_outfits(
+        self,
+        user_id: UUID | None = None,
+        *,
+        access_token: str | None = None,
+    ) -> list[SavedOutfitRecord]:
         """저장된 코디 목록을 최신순으로 조회한다."""
         if not self.is_configured:
             records = list(self._memory_outfits.values())
@@ -385,7 +446,11 @@ class SupabaseClient:
         if user_id is not None:
             params["user_id"] = f"eq.{user_id}"
         url = f"{self._base_url()}/rest/v1/saved_outfits"
-        response = await self._client.get(url, params=params, headers=self._headers())
+        response = await self._client.get(
+            url,
+            params=params,
+            headers=self._headers(access_token=access_token),
+        )
         response.raise_for_status()
         rows = response.json()
         remote_records = [
@@ -406,7 +471,12 @@ class SupabaseClient:
             return sorted(combined.values(), key=lambda rec: rec.updated_at, reverse=True)
         return remote_records
 
-    async def create_outfit(self, payload: SavedOutfitCreateRequest) -> SavedOutfitRecord:
+    async def create_outfit(
+        self,
+        payload: SavedOutfitCreateRequest,
+        *,
+        access_token: str | None = None,
+    ) -> SavedOutfitRecord:
         """새 코디 레코드를 저장한다."""
         now = datetime.now(UTC)
         outfit_id = uuid4()
@@ -442,7 +512,8 @@ class SupabaseClient:
                 {
                     "Content-Type": "application/json",
                     "Prefer": "return=representation",
-                }
+                },
+                access_token=access_token,
             ),
         )
         response.raise_for_status()
@@ -454,6 +525,7 @@ class SupabaseClient:
         outfit_id: UUID,
         *,
         user_id: UUID | None = None,
+        access_token: str | None = None,
     ) -> bool:
         """저장된 코디를 삭제한다. 소유자가 다르거나 대상이 없으면 False를 반환한다."""
         existing = self._memory_outfits.get(outfit_id)
@@ -474,9 +546,17 @@ class SupabaseClient:
         response = await self._client.delete(
             url,
             params=params,
-            headers=self._headers({"Prefer": "return=representation"}),
+            headers=self._headers(
+                {"Prefer": "return=representation"},
+                access_token=access_token,
+            ),
         )
         response.raise_for_status()
-        existed_in_memory = self._memory_outfits.pop(outfit_id, None) is not None
         deleted_rows = response.json() if response.content else []
-        return bool(deleted_rows) or existed_in_memory
+        if deleted_rows:
+            self._memory_outfits.pop(outfit_id, None)
+            return True
+        if existing is not None and existing.user_id is None and user_id is None:
+            self._memory_outfits.pop(outfit_id, None)
+            return True
+        return False

@@ -127,6 +127,11 @@ function buildHttpError(actionLabel: string, status: number): Error {
   if (status === 404) {
     return new Error(`${actionLabel} 실패: 요청한 대상을 찾을 수 없습니다. (HTTP 404)`);
   }
+  if (status === 429) {
+    return new Error(
+      `${actionLabel} 실패: 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요. (HTTP 429)`,
+    );
+  }
   return new Error(`${actionLabel}에 실패했습니다. (HTTP ${status})`);
 }
 
