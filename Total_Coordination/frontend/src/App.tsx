@@ -97,8 +97,10 @@ function AtelierWorkspace() {
 
   useEffect(() => {
     void syncCatalog();
-    void syncOutfits();
-  }, [syncCatalog, syncOutfits]);
+    if (!isConfigured || isAuthenticated) {
+      void syncOutfits();
+    }
+  }, [isAuthenticated, isConfigured, syncCatalog, syncOutfits]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {

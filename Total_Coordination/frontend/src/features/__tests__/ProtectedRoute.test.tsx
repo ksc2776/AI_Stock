@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { AuthProvider } from '../auth/AuthContext';
+import { AuthProvider, formatAuthErrorMessage } from '../auth/AuthContext';
 import { AuthPanel } from '../auth/AuthPanel';
 import { ProtectedRoute } from '../auth/ProtectedRoute';
 import { useCoordinatorStore } from '../../store/useCoordinatorStore';
@@ -78,5 +78,32 @@ describe('ProtectedRoute', () => {
     );
 
     expect(screen.getByText('아바타 복원 스튜디오')).toBeInTheDocument();
+  });
+
+  it('renders auth modal inside document.body via portal when triggered from a blurred header', async () => {
+    const user = userEvent.setup();
+    render(
+      <AuthProvider>
+        <header className="h-14 backdrop-blur-md">
+          <AuthPanel />
+        </header>
+      </AuthProvider>,
+    );
+
+    const header = document.querySelector('header');
+    expect(header).not.toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '로그인' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.parentElement).toBe(document.body);
+    expect(header?.contains(dialog)).toBe(false);
+  });
+
+  it('translates common Supabase auth errors into Korean guidance messages', () => {
+    expect(formatAuthErrorMessage('Invalid login credentials')).toContain('회원가입');
+    expect(formatAuthErrorMessage('Email not confirmed')).toContain('이메일 인증');
+    expect(formatAuthErrorMessage('User already registered')).toContain('이미 가입된 이메일');
+    expect(formatAuthErrorMessage('Email rate limit exceeded')).toContain('요청이 너무 많습니다');
+    expect(formatAuthErrorMessage('Password should be at least 6 characters')).toContain('6자 이상');
   });
 });
