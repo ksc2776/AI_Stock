@@ -155,31 +155,31 @@ project-root/
 ## 4. 구현 체크리스트 (워커별 완료 조건)
 
 ### 0단계: 코디네이터 선행 계약 고정
-- [ ] `shared/contracts/avatar_schema.json` 및 `shared/contracts/catalog_types.ts` 생성 및 잠금
+- [x] `shared/contracts/avatar_schema.json` 및 `shared/contracts/catalog_types.ts` 생성 및 잠금
 
 ### 워커 1 (`@worker-backend`)
-- [ ] FastAPI 앱, Pydantic 스키마, CORS, `.env` 기반 설정(`config.py`) 구현
-- [ ] `smplx_pipeline.py`: `torch.cuda.is_available()` 자동 감지, CPU 폴백, GPU/모델 가중치 부재 시 결정론적 치수→`betas` 변환을 수행하는 `INFERENCE_MODE=mock` 모드 구현
-- [ ] 비동기 Job 큐(`BackgroundTasks` 또는 워커 큐) 및 Supabase Storage Signed URL 연동
-- [ ] `backend/tests/`에 API 계약·스키마 검증·Mock 복원 파이프라인 pytest 작성
+- [x] FastAPI 앱, Pydantic 스키마, CORS, `.env` 기반 설정(`config.py`) 구현
+- [x] `smplx_pipeline.py`: `torch.cuda.is_available()` 자동 감지, CPU 폴백, GPU/모델 가중치 부재 시 결정론적 치수→`betas` 변환을 수행하는 `INFERENCE_MODE=mock` 모드 구현
+- [x] 비동기 Job 큐(`BackgroundTasks` 또는 워커 큐) 및 Supabase Storage Signed URL 연동
+- [x] `backend/tests/`에 API 계약·스키마 검증·Mock 복원 파이프라인 pytest 작성
 
 ### 워커 2 (`@worker-3d`)
-- [ ] `SceneCanvas.tsx`: 스튜디오 3점 조명, 그림자, OrbitControls, 카메라 프리셋(전신/상반신/얼굴 클로즈업) 구현
-- [ ] `AvatarRig.tsx`: 베이스 아바타 GLB 로드 및 5대 카테고리 파츠 동적 마운트/언마운트(메모리 dispose 포함)
-- [ ] `MorphBinder.ts`: `morphWeights` 변경 시 아바타와 장착된 의상 GLB의 동일 MorphTarget 이름을 60fps로 동기화
-- [ ] `MakeupCompositor.ts`: 오프스크린 2D Canvas에 파운데이션·립·블러셔·아이섀도우 마스크를 합성해 얼굴 `CanvasTexture` 실시간 업데이트
-- [ ] `MaterialCustomizer.ts`: 파츠별 컬러·러프니스·메탈릭 변경 적용
+- [x] `SceneCanvas.tsx`: 스튜디오 3점 조명, 그림자, OrbitControls, 카메라 프리셋(전신/상반신/얼굴 클로즈업) 구현
+- [x] `AvatarRig.tsx`: 베이스 아바타 GLB 로드 및 5대 카테고리 파츠 동적 마운트/언마운트(메모리 dispose 포함)
+- [x] `MorphBinder.ts`: `morphWeights` 변경 시 아바타와 장착된 의상 GLB의 동일 MorphTarget 이름을 60fps로 동기화
+- [x] `MakeupCompositor.ts`: 오프스크린 2D Canvas에 파운데이션·립·블러셔·아이섀도우 마스크를 합성해 얼굴 `CanvasTexture` 실시간 업데이트
+- [x] `MaterialCustomizer.ts`: 파츠별 컬러·러프니스·메탈릭 변경 적용
 
 ### 워커 3 (`@worker-ui`)
-- [ ] Supabase Auth 연동 및 비로그인/게스트 프로토타입 체험 분기 처리
-- [ ] 사진 업로드 + 신체 치수 슬라이더 입력 + Job 상태 폴링 UI 구현
-- [ ] 5대 카테고리(미용·헤어·의상·신발·악세서리) 탭, 파츠 카드, 컬러 피커, 메이크업 투명도/광택 슬라이더 구현
-- [ ] 코디 저장·불러오기·삭제 기능 및 Zustand 상태 ↔ `SceneCanvas` 양방향 바인딩
+- [x] Supabase Auth 연동 및 비로그인/게스트 프로토타입 체험 분기 처리
+- [x] 사진 업로드 + 신체 치수 슬라이더 입력 + Job 상태 폴링 UI 구현
+- [x] 5대 카테고리(미용·헤어·의상·신발·악세서리) 탭, 파츠 카드, 컬러 피커, 메이크업 투명도/광택 슬라이더 구현
+- [x] 코디 저장·불러오기·삭제 기능 및 Zustand 상태 ↔ `SceneCanvas` 양방향 바인딩
 
 ### 워커 4 (`@worker-assets-infra`)
-- [ ] `scripts/generate_dummy_assets.py`: `trimesh`/`pygltflib` 등으로 필수 MorphTarget(`morph_chest_scale`, `morph_waist_scale`, `morph_hip_scale`, `morph_shoulder_width`, `morph_height_scale`)이 내장된 샘플 아바타 및 5대 카테고리 GLB 자동 생성
-- [ ] `supabase/migrations/001_initial_schema.sql` 작성
-- [ ] `.env.example` 및 로컬 실행 가이드(`README.md` 섹션) 구성
+- [x] `scripts/generate_dummy_assets.py`: `trimesh`/`pygltflib` 등으로 필수 MorphTarget(`morph_chest_scale`, `morph_waist_scale`, `morph_hip_scale`, `morph_shoulder_width`, `morph_height_scale`)이 내장된 샘플 아바타 및 5대 카테고리 GLB 자동 생성
+- [x] `supabase/migrations/001_initial_schema.sql` 작성
+- [x] `.env.example` 및 로컬 실행 가이드(`README.md` 섹션) 구성
 
 ---
 
