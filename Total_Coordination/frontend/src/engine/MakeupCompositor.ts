@@ -35,6 +35,8 @@ export class MakeupCompositor {
   private ctx: CanvasRenderingContext2D | null = null;
   private texture: THREE.CanvasTexture | null = null;
   private lipGlossFactor = 0;
+  private lastRenderKey: string | null = null;
+  private redrawCount = 0;
   private disposed = false;
 
   constructor(size = DEFAULT_CANVAS_SIZE) {
@@ -92,13 +94,31 @@ export class MakeupCompositor {
       return null;
     }
 
+    const safeSkinHex = HEX_COLOR_PATTERN.test(skinToneHex)
+      ? skinToneHex
+      : '#E8C3A9';
+
+    const renderKey = [
+      safeSkinHex.toUpperCase(),
+      makeup.foundation.colorHex.toUpperCase(),
+      clamp01(makeup.foundation.opacity).toFixed(4),
+      makeup.eyeshadow.colorHex.toUpperCase(),
+      clamp01(makeup.eyeshadow.opacity).toFixed(4),
+      makeup.blush.colorHex.toUpperCase(),
+      clamp01(makeup.blush.opacity).toFixed(4),
+      makeup.lip.colorHex.toUpperCase(),
+      lipOpacity.toFixed(4),
+      lipGloss.toFixed(4),
+    ].join('|');
+
+    if (this.lastRenderKey === renderKey) {
+      return this.texture;
+    }
+
     const ctx = this.ctx;
     const s = this.size;
 
     // 1. 베이스 피부 톤 채우기
-    const safeSkinHex = HEX_COLOR_PATTERN.test(skinToneHex)
-      ? skinToneHex
-      : '#E8C3A9';
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
@@ -119,6 +139,8 @@ export class MakeupCompositor {
 
     ctx.restore();
 
+    this.lastRenderKey = renderKey;
+    this.redrawCount += 1;
     this.texture.needsUpdate = true;
     return this.texture;
   }
@@ -322,11 +344,16 @@ export class MakeupCompositor {
     return this.lipGlossFactor;
   }
 
+  public getRedrawCount(): number {
+    return this.redrawCount;
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
+    this.lastRenderKey = null;
     if (this.texture) {
       this.texture.dispose();
       this.texture = null;

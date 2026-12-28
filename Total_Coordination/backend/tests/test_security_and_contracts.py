@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.main import create_app
 from app.schemas.avatar import AvatarJobResponse, AvatarProfile, BodyMeasurementsCm
 from app.services.job_queue import JobQueue
 from app.services.smplx_pipeline import reconstruct_avatar
@@ -246,4 +250,137 @@ def test_job_queue_always_passes_measurements_json_on_all_transitions(
             await supabase.close()
 
     asyncio.run(_run())
+
+
+def test_settings_validates_max_concurrent_inferences_range() -> None:
+    with pytest.raises(ValidationError):
+        Settings(MAX_CONCURRENT_INFERENCES=0)
+
+    with pytest.raises(ValidationError):
+        Settings(MAX_CONCURRENT_INFERENCES=9)
+
+    assert Settings(MAX_CONCURRENT_INFERENCES=1).max_concurrent_inferences == 1
+    assert Settings(MAX_CONCURRENT_INFERENCES=8).max_concurrent_inferences == 8
+
+
+def test_malformed_bearer_header_returns_401(client: TestClient) -> None:
+    res_basic = client.get("/api/v1/outfits", headers={"Authorization": "Basic abc123"})
+    assert res_basic.status_code == 401
+
+    res_empty_bearer = client.get("/api/v1/outfits", headers={"Authorization": "Bearer   "})
+    assert res_empty_bearer.status_code == 401
+
+
+def test_supabase_configured_rejects_unsigned_jwt_bypass() -> None:
+    sub_uuid = str(uuid4())
+    header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode("ascii")
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"sub": sub_uuid}).encode("utf-8"))
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    unsigned_jwt = f"{header}.{payload}.unsigned"
+
+    def _auth_reject_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth/v1/user"):
+            return httpx.Response(401, json={"message": "Invalid JWT"})
+        return httpx.Response(404)
+
+    settings = Settings(
+        INFERENCE_MODE="mock",
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    app = create_app(settings)
+    with TestClient(app) as supabase_client:
+        app.state.supabase_client = SupabaseClient(
+            settings,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(_auth_reject_handler)),
+        )
+        res = supabase_client.get(
+            "/api/v1/outfits",
+            headers={"Authorization": f"Bearer {unsigned_jwt}"},
+        )
+        assert res.status_code == 401
+
+
+def test_supabase_configured_requires_auth_for_protected_endpoints() -> None:
+    settings = Settings(
+        INFERENCE_MODE="mock",
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+    app = create_app(settings)
+    valid_measurements = {
+        "height": 170.0,
+        "chest": 90.0,
+        "waist": 70.0,
+        "hip": 96.0,
+        "shoulderWidth": 41.0,
+    }
+    outfit_state = {
+        "outfitName": "인증 필요 테스트",
+        "parts": {
+            "hair": None,
+            "top": None,
+            "bottom": None,
+            "shoes": None,
+            "accessories": [],
+        },
+        "makeup": {
+            "foundation": {"colorHex": "#E8C3A9", "opacity": 0.35},
+            "lip": {"colorHex": "#C85A66", "opacity": 0.75, "gloss": 0.4},
+            "blush": {"colorHex": "#E08B8B", "opacity": 0.4},
+            "eyeshadow": {"colorHex": "#8C6258", "opacity": 0.55},
+        },
+    }
+
+    with TestClient(app) as supabase_client:
+        assert supabase_client.get("/api/v1/outfits").status_code == 401
+        assert (
+            supabase_client.post(
+                "/api/v1/outfits",
+                json={"name": "인증 필요 테스트", "stateJson": outfit_state},
+            ).status_code
+            == 401
+        )
+        assert supabase_client.delete(f"/api/v1/outfits/{uuid4()}").status_code == 401
+        assert (
+            supabase_client.post(
+                "/api/v1/avatars/reconstruct",
+                json={"measurementsCm": valid_measurements},
+            ).status_code
+            == 401
+        )
+        assert supabase_client.get(f"/api/v1/avatars/jobs/{uuid4()}").status_code == 401
+
+
+def test_reconstruct_blocks_cross_user_source_image_path_with_403(
+    client: TestClient,
+) -> None:
+    auth_uid = uuid4()
+    other_uid = uuid4()
+    header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode("ascii")
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"sub": str(auth_uid)}).encode("utf-8"))
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    token = f"{header}.{payload}.sig"
+
+    res = client.post(
+        "/api/v1/avatars/reconstruct",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "measurementsCm": {
+                "height": 170.0,
+                "chest": 90.0,
+                "waist": 70.0,
+                "hip": 96.0,
+                "shoulderWidth": 41.0,
+            },
+            "sourceImagePath": f"{other_uid}/img.png",
+        },
+    )
+    assert res.status_code == 403
 

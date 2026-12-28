@@ -66,6 +66,7 @@ export interface CoordinatorState {
   activeWardrobeTab: UiCategoryTab;
   savedOutfits: SavedOutfitRecord[];
   activeJob: AvatarJobResponse | null;
+  lastCompletedAvatarJobId: string | null;
   isGuest: boolean;
   userEmail: string | null;
   accessToken: string | null;
@@ -146,6 +147,7 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
   activeWardrobeTab: 'clothing',
   savedOutfits: [],
   activeJob: null,
+  lastCompletedAvatarJobId: null,
   isGuest: true,
   userEmail: null,
   accessToken: null,
@@ -473,7 +475,12 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
   setSceneLoading: (isLoading) => set({ isSceneLoading: isLoading }),
   setSceneError: (message) => set({ sceneError: message }),
   setApiMode: (mode) => set({ apiMode: mode }),
-  setActiveJob: (job) => set({ activeJob: job }),
+  setActiveJob: (job) =>
+    set((state) => ({
+      activeJob: job,
+      lastCompletedAvatarJobId:
+        job?.status === 'completed' ? job.jobId : state.lastCompletedAvatarJobId,
+    })),
   setAuthSession: (session) =>
     set({
       userEmail: session.userEmail,
@@ -504,7 +511,7 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
   },
 
   saveCurrentOutfit: async (name) => {
-    const { outfit, activeJob, accessToken } = get();
+    const { outfit, activeJob, lastCompletedAvatarJobId, accessToken } = get();
     const resolvedName = (name ?? outfit.outfitName).trim() || DEFAULT_OUTFIT_STATE.outfitName;
     const candidateState: OutfitState = {
       ...cloneOutfitState(outfit),
@@ -522,7 +529,7 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
         {
           name: resolvedName,
           stateJson: parsed.data,
-          avatarJobId: activeJob?.jobId ?? null,
+          avatarJobId: activeJob?.jobId ?? lastCompletedAvatarJobId ?? null,
         },
         accessToken,
       );

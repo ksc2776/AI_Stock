@@ -285,6 +285,8 @@ def test_reconstruct_avatar_cuda_oom_falls_back_to_cpu_and_corrupt_falls_back_to
         steps: int = 80,
         lr: float = 0.05,
         prior_weight: float = 0.01,
+        tol_cm: float = 0.05,
+        min_steps: int = 12,
     ) -> smplx_pipeline.SMPLXFitResult:
         calls.append(device)
         if device == "cuda":
@@ -296,6 +298,8 @@ def test_reconstruct_avatar_cuda_oom_falls_back_to_cpu_and_corrupt_falls_back_to
             steps=steps,
             lr=lr,
             prior_weight=prior_weight,
+            tol_cm=tol_cm,
+            min_steps=min_steps,
         )
 
     monkeypatch.setattr(smplx_pipeline, "fit_smplx_betas_torch", _mock_cuda_oom)
@@ -322,4 +326,41 @@ def test_reconstruct_avatar_cuda_oom_falls_back_to_cpu_and_corrupt_falls_back_to
     info = get_inference_runtime_info(configured_mode="auto", model_dir=str(good_dir))
     assert info.weights_ready is True
     assert info.model_files_found == ["SMPLX_NEUTRAL.npz"]
+    clear_model_cache()
+
+
+def test_pytorch_smplx_fit_early_stops_within_tolerance(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    assert torch is not None
+    clear_model_cache()
+
+    npz_path = _create_synthetic_smplx_npz(tmp_path / "SMPLX_NEUTRAL.npz")
+    measurements = BodyMeasurementsCm(
+        height=168.0,
+        chest=88.0,
+        waist=68.0,
+        hip=94.0,
+        shoulderWidth=40.0,
+    )
+
+    early_res = fit_smplx_betas_torch(
+        measurements,
+        npz_path,
+        device="cpu",
+        steps=80,
+        tol_cm=10.0,
+        min_steps=12,
+    )
+    assert early_res.iterations == 12
+    assert early_res.iterations < 80
+
+    full_res = fit_smplx_betas_torch(
+        measurements,
+        npz_path,
+        device="cpu",
+        steps=20,
+        tol_cm=0.0,
+        min_steps=12,
+    )
+    assert full_res.iterations == 20
     clear_model_cache()

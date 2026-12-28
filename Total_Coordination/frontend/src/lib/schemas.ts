@@ -82,6 +82,22 @@ export const morphWeightsSchema = z
 
 export const inferenceModeSchema = z.enum(['cuda', 'cpu', 'mock']);
 
+export const inferenceRuntimeResponseSchema = z
+  .object({
+    configuredMode: z.string().trim().min(1),
+    effectiveMode: inferenceModeSchema,
+    torchInstalled: z.boolean(),
+    cudaAvailable: z.boolean(),
+    cudaDeviceName: z.string().nullable().optional(),
+    modelDirConfigured: z.boolean(),
+    weightsReady: z.boolean(),
+    modelFilesFound: z.array(z.string()),
+    fallbackReason: z.string().nullable().optional(),
+  })
+  .strict();
+
+export type InferenceRuntimeInfo = z.infer<typeof inferenceRuntimeResponseSchema>;
+
 export const avatarProfileSchema = z
   .object({
     avatarId: z.string().uuid('올바른 UUID 형식의 avatarId가 필요합니다.'),

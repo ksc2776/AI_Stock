@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,8 @@ from app.config import MAX_SIGNED_URL_EXPIRES_IN, Settings
 from app.schemas.avatar import AvatarJobResponse
 from app.schemas.catalog import DEFAULT_CATALOG_ITEMS, CatalogCategory, CatalogItem
 from app.schemas.outfit import SavedOutfitCreateRequest, SavedOutfitRecord
+
+logger = logging.getLogger(__name__)
 
 
 def validate_signed_url_ttl(expires_in: int) -> int:
@@ -39,6 +42,15 @@ def sanitize_storage_path(object_path: str) -> str:
     return "/".join(segments)
 
 
+def validate_storage_owner_prefix(object_path: str, user_id: UUID | None) -> str:
+    """스토리지 경로가 요청자 소유 prefix(user_id/ 또는 guest/)와 일치하는지 검증한다."""
+    safe_path = sanitize_storage_path(object_path)
+    expected_prefix = f"{user_id}/" if user_id is not None else "guest/"
+    if not safe_path.startswith(expected_prefix):
+        raise PermissionError("요청한 스토리지 경로에 접근할 권한이 없습니다.")
+    return safe_path
+
+
 class SupabaseClient:
     """httpx.AsyncClient 기반 Supabase 연동 클라이언트.
 
@@ -56,6 +68,7 @@ class SupabaseClient:
         self._client = http_client or httpx.AsyncClient(timeout=15.0)
         self._memory_storage: dict[str, bytes] = {}
         self._memory_jobs: dict[UUID, AvatarJobResponse] = {}
+        self._memory_job_owners: dict[UUID, UUID | None] = {}
         self._memory_outfits: dict[UUID, SavedOutfitRecord] = {}
 
     @property
@@ -88,7 +101,36 @@ class SupabaseClient:
         """테스트 격리를 위해 인메모리 폴백 저장소를 비운다."""
         self._memory_storage.clear()
         self._memory_jobs.clear()
+        self._memory_job_owners.clear()
         self._memory_outfits.clear()
+
+    async def resolve_user_id_from_token(self, access_token: str) -> UUID | None:
+        """Supabase Auth(/auth/v1/user)로 Bearer 토큰을 검증하고 user_id(UUID)를 반환한다."""
+        if not self.is_configured or not access_token.strip():
+            return None
+
+        url = f"{self._base_url()}/auth/v1/user"
+        try:
+            response = await self._client.get(
+                url,
+                headers=self._headers({"Authorization": f"Bearer {access_token}"}),
+            )
+            if response.status_code == 200:
+                payload = response.json()
+                raw_id = payload.get("id") if isinstance(payload, dict) else None
+                if not raw_id:
+                    return None
+                return UUID(str(raw_id))
+            if response.status_code in {401, 403}:
+                return None
+            logger.warning(
+                "Supabase 토큰 검증 비정상 응답: status=%s",
+                response.status_code,
+            )
+            return None
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning("Supabase 토큰 검증 중 오류 발생: %s", type(exc).__name__)
+            return None
 
     async def upload_private_image(
         self,
@@ -119,6 +161,37 @@ class SupabaseClient:
         )
         response.raise_for_status()
         return safe_path
+
+    async def download_private_image(
+        self,
+        object_path: str,
+        *,
+        user_id: UUID | None = None,
+        max_bytes: int | None = None,
+    ) -> bytes | None:
+        """Private 버킷에서 소유권 검증 후 이미지를 다운로드한다 (미존재 시 None)."""
+        safe_path = validate_storage_owner_prefix(object_path, user_id)
+        limit = max_bytes if max_bytes is not None else self.settings.max_upload_size_bytes
+
+        if not self.is_configured:
+            data = self._memory_storage.get(safe_path)
+            if data is None:
+                return None
+            if len(data) > limit:
+                raise ValueError("다운로드 이미지가 최대 허용 크기를 초과했습니다.")
+            return data
+
+        encoded_path = quote(safe_path, safe="/")
+        url = f"{self._base_url()}/storage/v1/object/{self.bucket}/{encoded_path}"
+        response = await self._client.get(url, headers=self._headers())
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        if len(response.content) > limit:
+            raise ValueError("다운로드 이미지가 최대 허용 크기를 초과했습니다.")
+        if not response.content:
+            return None
+        return response.content
 
     async def create_signed_url(
         self,
@@ -171,18 +244,22 @@ class SupabaseClient:
         """복원 Job 상태를 저장/갱신한다."""
         if not self.is_configured:
             self._memory_jobs[job.job_id] = job
+            self._memory_job_owners[job.job_id] = user_id
             return job
 
         # 실제 Supabase DB 스키마(avatar_jobs)는 user_id가 NOT NULL일 수 있으므로
         # user_id가 제공되지 않은 비인증 프리뷰 요청은 인메모리에 안전하게 보관한다.
         if user_id is None:
             self._memory_jobs[job.job_id] = job
+            self._memory_job_owners[job.job_id] = None
             return job
 
         row: dict[str, Any] = {
             "id": str(job.job_id),
             "user_id": str(user_id),
             "status": job.status,
+            "progress": job.progress,
+            "inference_mode": job.inference_mode,
             "source_image_path": source_image_path,
             "result_json": job.result.model_dump(mode="json", by_alias=True)
             if job.result is not None
@@ -205,19 +282,31 @@ class SupabaseClient:
         )
         response.raise_for_status()
         self._memory_jobs[job.job_id] = job
+        self._memory_job_owners[job.job_id] = user_id
         return job
 
-    async def get_avatar_job(self, job_id: UUID) -> AvatarJobResponse | None:
-        """복원 Job 상태를 조회한다."""
+    async def get_avatar_job(
+        self,
+        job_id: UUID,
+        *,
+        user_id: UUID | None = None,
+    ) -> AvatarJobResponse | None:
+        """복원 Job 상태를 조회한다 (user_id 지정 시 소유자 격리)."""
         if job_id in self._memory_jobs:
+            if user_id is not None and self._memory_job_owners.get(job_id) != user_id:
+                return None
             return self._memory_jobs[job_id]
         if not self.is_configured:
             return None
 
+        params: dict[str, str] = {"id": f"eq.{job_id}", "select": "*"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
+
         url = f"{self._base_url()}/rest/v1/avatar_jobs"
         response = await self._client.get(
             url,
-            params={"id": f"eq.{job_id}", "select": "*"},
+            params=params,
             headers=self._headers(),
         )
         response.raise_for_status()
@@ -225,16 +314,24 @@ class SupabaseClient:
         if not rows:
             return None
         row = rows[0]
-        status = row["status"]
-        progress = (
-            100
-            if status in {"completed", "failed"}
-            else (50 if status == "processing" else 0)
+        self._memory_job_owners[job_id] = (
+            UUID(row["user_id"]) if row.get("user_id") else None
         )
+        status = row["status"]
+        raw_progress = row.get("progress")
+        if isinstance(raw_progress, int) and not isinstance(raw_progress, bool):
+            progress = max(0, min(100, raw_progress))
+        else:
+            progress = (
+                100
+                if status in {"completed", "failed"}
+                else (25 if status == "processing" else 0)
+            )
         return AvatarJobResponse(
             jobId=UUID(row["id"]),
             status=status,
             progress=progress,
+            inferenceMode=row.get("inference_mode"),
             result=row.get("result_json"),
             errorMessage=row.get("error_message"),
             createdAt=row.get("created_at"),
@@ -352,18 +449,34 @@ class SupabaseClient:
         self._memory_outfits[outfit_id] = record
         return record
 
-    async def delete_outfit(self, outfit_id: UUID) -> bool:
-        """저장된 코디를 삭제한다. 대상이 없으면 False를 반환한다."""
-        existed_in_memory = self._memory_outfits.pop(outfit_id, None) is not None
+    async def delete_outfit(
+        self,
+        outfit_id: UUID,
+        *,
+        user_id: UUID | None = None,
+    ) -> bool:
+        """저장된 코디를 삭제한다. 소유자가 다르거나 대상이 없으면 False를 반환한다."""
+        existing = self._memory_outfits.get(outfit_id)
+        if existing is not None and user_id is not None and existing.user_id != user_id:
+            return False
+
         if not self.is_configured:
-            return existed_in_memory
+            if existing is None:
+                return False
+            self._memory_outfits.pop(outfit_id, None)
+            return True
+
+        params: dict[str, str] = {"id": f"eq.{outfit_id}"}
+        if user_id is not None:
+            params["user_id"] = f"eq.{user_id}"
 
         url = f"{self._base_url()}/rest/v1/saved_outfits"
         response = await self._client.delete(
             url,
-            params={"id": f"eq.{outfit_id}"},
+            params=params,
             headers=self._headers({"Prefer": "return=representation"}),
         )
         response.raise_for_status()
+        existed_in_memory = self._memory_outfits.pop(outfit_id, None) is not None
         deleted_rows = response.json() if response.content else []
         return bool(deleted_rows) or existed_in_memory

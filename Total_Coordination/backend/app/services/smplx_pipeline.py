@@ -470,6 +470,8 @@ def fit_smplx_betas_torch(
     steps: int = 80,
     lr: float = 0.05,
     prior_weight: float = 0.01,
+    tol_cm: float = 0.05,
+    min_steps: int = 12,
 ) -> SMPLXFitResult:
     """PyTorch Adam 최적화로 목표 신체 치수에 맞는 10차원 SMPL-X betas를 피팅한다."""
     if device not in {"cuda", "cpu"}:
@@ -511,7 +513,12 @@ def fit_smplx_betas_torch(
         "shoulderWidth": 5.0,
     }
 
-    for _ in range(max(1, steps)):
+    total_steps = max(1, steps)
+    actual_iterations = 0
+    min_check_step = max(1, min_steps)
+
+    for step_idx in range(total_steps):
+        actual_iterations = step_idx + 1
         optimizer.zero_grad()
         verts = v_template + torch_module.einsum("ijk,k->ij", shapedirs, betas)
         preds = compute_mesh_anthropometrics_torch(torch_module, verts, j_regressor)
@@ -524,6 +531,21 @@ def fit_smplx_betas_torch(
 
         with torch_module.no_grad():
             betas.clamp_(-3.0, 3.0)
+
+        if actual_iterations >= min_check_step and tol_cm > 0:
+            with torch_module.no_grad():
+                eval_verts = v_template + torch_module.einsum("ijk,k->ij", shapedirs, betas)
+                eval_preds = compute_mesh_anthropometrics_torch(
+                    torch_module,
+                    eval_verts,
+                    j_regressor,
+                )
+                max_err = max(
+                    abs(float(eval_preds[key].item()) - targets[key])
+                    for key in targets
+                )
+            if max_err <= tol_cm:
+                break
 
     with torch_module.no_grad():
         final_verts = v_template + torch_module.einsum("ijk,k->ij", shapedirs, betas)
@@ -541,7 +563,7 @@ def fit_smplx_betas_torch(
         mae_cm=round(mae_cm, 4),
         device=device,
         vertex_count=asset.vertex_count,
-        iterations=max(1, steps),
+        iterations=actual_iterations,
     )
 
 

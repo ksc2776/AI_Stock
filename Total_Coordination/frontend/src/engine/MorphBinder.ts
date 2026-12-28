@@ -83,6 +83,48 @@ export function interpolateMorphWeights(
   return dest;
 }
 
+export type AttachmentSlot =
+  | 'hair'
+  | 'earring'
+  | 'glasses'
+  | 'hat'
+  | 'necklace'
+  | 'shoes'
+  | 'bag';
+
+export const HEIGHT_MORPH_SPAN = 0.14;
+
+export const SLOT_ANCHOR_HEIGHT_M: Readonly<Record<AttachmentSlot, number>> = {
+  hair: 1.568,
+  hat: 1.568,
+  glasses: 1.576,
+  earring: 1.552,
+  necklace: 1.415,
+  bag: 0.88,
+  shoes: 0.0,
+};
+
+/**
+ * 신장 모프 가중치(morph_height_scale)에 따라 비모프 부착 파츠의 수직 오프셋(m)을 계산한다.
+ */
+export function computeSlotAnchorOffsetY(
+  slot: AttachmentSlot,
+  morphHeightWeight: number,
+): number {
+  return HEIGHT_MORPH_SPAN * (clamp01(morphHeightWeight) - 0.5) * SLOT_ANCHOR_HEIGHT_M[slot];
+}
+
+/**
+ * 비모프 부착 파츠 루트의 Y 좌표를 아바타 신장 모프에 동기화한다.
+ */
+export function applySlotAnchorTransform(
+  root: THREE.Object3D,
+  slot: AttachmentSlot,
+  weights: MorphWeights,
+): void {
+  root.position.y = computeSlotAnchorOffsetY(slot, weights.morph_height_scale);
+}
+
 /**
  * 대상 Object3D 트리의 모든 Mesh를 순회하며 5개 표준 MorphTarget 키의
  * morphTargetInfluences를 실시간으로 동기화한다.

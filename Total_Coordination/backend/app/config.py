@@ -49,6 +49,13 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
     smplx_model_dir: str | None = Field(default=None, alias="SMPLX_MODEL_DIR")
+    max_concurrent_inferences: int = Field(
+        default=1,
+        alias="MAX_CONCURRENT_INFERENCES",
+        ge=1,
+        le=8,
+        description="동시 SMPL-X 추론 작업 최대 허용 수 (메모리/GPU 보호).",
+    )
     max_upload_size_bytes: int = Field(
         default=10 * 1024 * 1024,
         alias="MAX_UPLOAD_SIZE_BYTES",

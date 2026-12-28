@@ -8,7 +8,6 @@ import {
 } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   BASE_AVATAR_URL,
   type AvatarProfile,
@@ -16,11 +15,14 @@ import {
   type MorphWeights,
   type OutfitState,
 } from '@contracts/catalog_types';
+import { loadCachedGlbInstance } from './AssetCache';
 import {
   applyMorphWeightsToObject,
+  applySlotAnchorTransform,
   betasToMorphWeights,
   clampMorphWeights,
   interpolateMorphWeights,
+  type AttachmentSlot,
 } from './MorphBinder';
 import {
   applyPartMaterial,
@@ -47,12 +49,19 @@ interface ResolvedPartConfig {
   roughness: number;
   metalness: number;
   supportsMorphs: boolean;
+  attachmentSlot?: AttachmentSlot;
+}
+
+interface SlotAttachmentEntry {
+  object: THREE.Object3D;
+  slot: AttachmentSlot;
 }
 
 interface EquippedPartProps {
   part: ResolvedPartConfig;
   currentWeightsRef: MutableRefObject<MorphWeights>;
   registerMorphTarget: (key: string, object: THREE.Object3D | null) => void;
+  registerSlotAttachment: (key: string, entry: SlotAttachmentEntry | null) => void;
   onLoadStart: () => void;
   onLoadEnd: () => void;
   onLoadError: (message: string) => void;
@@ -100,32 +109,28 @@ function useGlbScene(
     };
 
     onLoadStart();
-    const loader = new GLTFLoader();
 
-    loader.load(
-      url,
-      (gltf) => {
+    void loadCachedGlbInstance(url)
+      .then((instance) => {
         if (cancelled) {
-          // 비동기 경합으로 늦게 도착한 이전 GLB는 즉시 GPU 리소스 해제 후 폐기
-          disposeObject3D(gltf.scene);
+          // 비동기 경합으로 늦게 도착한 이전 인스턴스는 즉시 정리 후 폐기
+          disposeObject3D(instance);
           settle();
           return;
         }
-        ownedScene = gltf.scene;
+        ownedScene = instance;
         configureObjectShadows(ownedScene);
         setScene(ownedScene);
         settle();
-      },
-      undefined,
-      (error) => {
+      })
+      .catch((error: unknown) => {
         if (cancelled) {
           settle();
           return;
         }
         settle();
         onLoadError(formatGlbError(url, error));
-      },
-    );
+      });
 
     return () => {
       cancelled = true;
@@ -145,6 +150,7 @@ function EquippedPart({
   part,
   currentWeightsRef,
   registerMorphTarget,
+  registerSlotAttachment,
   onLoadStart,
   onLoadEnd,
   onLoadError,
@@ -163,16 +169,39 @@ function EquippedPart({
   }, [scene, part.colorHex, part.roughness, part.metalness]);
 
   useEffect(() => {
-    if (!scene || !part.supportsMorphs) {
+    if (!scene) {
       registerMorphTarget(part.key, null);
+      registerSlotAttachment(part.key, null);
       return;
     }
-    applyMorphWeightsToObject(scene, currentWeightsRef.current);
-    registerMorphTarget(part.key, scene);
+    if (part.supportsMorphs) {
+      registerSlotAttachment(part.key, null);
+      applyMorphWeightsToObject(scene, currentWeightsRef.current);
+      registerMorphTarget(part.key, scene);
+    } else if (part.attachmentSlot) {
+      registerMorphTarget(part.key, null);
+      applySlotAnchorTransform(scene, part.attachmentSlot, currentWeightsRef.current);
+      registerSlotAttachment(part.key, {
+        object: scene,
+        slot: part.attachmentSlot,
+      });
+    } else {
+      registerMorphTarget(part.key, null);
+      registerSlotAttachment(part.key, null);
+    }
     return () => {
       registerMorphTarget(part.key, null);
+      registerSlotAttachment(part.key, null);
     };
-  }, [scene, part.supportsMorphs, part.key, registerMorphTarget, currentWeightsRef]);
+  }, [
+    scene,
+    part.supportsMorphs,
+    part.attachmentSlot,
+    part.key,
+    registerMorphTarget,
+    registerSlotAttachment,
+    currentWeightsRef,
+  ]);
 
   if (!scene) {
     return null;
@@ -323,6 +352,7 @@ export function AvatarRig({
   const targetWeightsRef = useRef<MorphWeights>(resolvedTargetWeights);
   const currentWeightsRef = useRef<MorphWeights>({ ...resolvedTargetWeights });
   const morphTargetsRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const slotAttachmentsRef = useRef<Map<string, SlotAttachmentEntry>>(new Map());
 
   useEffect(() => {
     targetWeightsRef.current = resolvedTargetWeights;
@@ -334,6 +364,17 @@ export function AvatarRig({
         morphTargetsRef.current.set(key, object);
       } else {
         morphTargetsRef.current.delete(key);
+      }
+    },
+    [],
+  );
+
+  const registerSlotAttachment = useCallback(
+    (key: string, entry: SlotAttachmentEntry | null) => {
+      if (entry) {
+        slotAttachmentsRef.current.set(key, entry);
+      } else {
+        slotAttachmentsRef.current.delete(key);
       }
     },
     [],
@@ -351,7 +392,7 @@ export function AvatarRig({
     };
   }, [baseScene, registerMorphTarget]);
 
-  // 60fps 무할당 MorphTarget 동기화 (아바타 + supportsMorphs 의상)
+  // 60fps 무할당 MorphTarget 및 슬롯 앵커 동기화 (아바타 + 의상 + 비모프 파츠)
   useFrame((_state, delta) => {
     const clampedDelta = Math.min(Math.max(delta, 0), 0.1);
     const alpha = 1 - Math.exp(-10 * clampedDelta);
@@ -365,6 +406,9 @@ export function AvatarRig({
 
     morphTargetsRef.current.forEach((targetObject) => {
       applyMorphWeightsToObject(targetObject, currentWeightsRef.current);
+    });
+    slotAttachmentsRef.current.forEach(({ object, slot }) => {
+      applySlotAnchorTransform(object, slot, currentWeightsRef.current);
     });
   });
 
@@ -396,6 +440,8 @@ export function AvatarRig({
       if (!catalogItem) {
         continue;
       }
+      const attachmentSlot: AttachmentSlot | undefined =
+        slot.key === 'hair' ? 'hair' : slot.key === 'shoes' ? 'shoes' : undefined;
       list.push({
         key: `${slot.key}:${catalogItem.id}`,
         glbUrl: catalogItem.glbUrl,
@@ -403,6 +449,7 @@ export function AvatarRig({
         roughness: slot.value.roughness,
         metalness: slot.value.metalness ?? catalogItem.defaultMetalness,
         supportsMorphs: catalogItem.supportsMorphs,
+        attachmentSlot,
       });
     }
 
@@ -418,6 +465,7 @@ export function AvatarRig({
         roughness: accessory.roughness ?? catalogItem.defaultRoughness,
         metalness: accessory.metalness,
         supportsMorphs: catalogItem.supportsMorphs,
+        attachmentSlot: accessory.slot,
       });
     }
 
@@ -433,6 +481,7 @@ export function AvatarRig({
           part={part}
           currentWeightsRef={currentWeightsRef}
           registerMorphTarget={registerMorphTarget}
+          registerSlotAttachment={registerSlotAttachment}
           onLoadStart={handleLoadStart}
           onLoadEnd={handleLoadEnd}
           onLoadError={handleLoadError}

@@ -9,15 +9,26 @@ import {
 } from '@contracts/catalog_types';
 import {
   applyMorphWeightsToObject,
+  applySlotAnchorTransform,
   betasToMorphWeights,
   clampMorphWeights,
+  computeSlotAnchorOffsetY,
+  HEIGHT_MORPH_SPAN,
   interpolateMorphWeights,
+  SLOT_ANCHOR_HEIGHT_M,
 } from '../MorphBinder';
 import {
   applyPartMaterial,
   applySkinTone,
   disposeObject3D,
 } from '../MaterialCustomizer';
+import {
+  clearAssetCache,
+  getAssetCacheStats,
+  loadCachedGlbInstance,
+  MAX_CACHE_ENTRIES,
+  type GlbLoaderLike,
+} from '../AssetCache';
 import { MakeupCompositor } from '../MakeupCompositor';
 
 function createMockCanvas2DContext(): CanvasRenderingContext2D {
@@ -379,6 +390,216 @@ describe('MaterialCustomizer & disposeObject3D', () => {
     disposeObject3D(mesh3, { disposeExternalTextures: true });
     expect(spies.externalTex).toHaveBeenCalledTimes(1);
   });
+
+  it('protects sharedAsset resources by default and disposes them when disposeSharedAssets is true', () => {
+    const sharedGeo = new THREE.BoxGeometry(1, 1, 1);
+    sharedGeo.userData = { sharedAsset: true };
+    const sharedTex = new THREE.Texture();
+    sharedTex.userData = { sharedAsset: true };
+    const sharedMat = new THREE.MeshStandardMaterial({ map: sharedTex });
+    sharedMat.userData = { sharedAsset: true };
+    const mesh = new THREE.Mesh(sharedGeo, sharedMat);
+
+    const geoSpy = vi.spyOn(sharedGeo, 'dispose');
+    const matSpy = vi.spyOn(sharedMat, 'dispose');
+    const texSpy = vi.spyOn(sharedTex, 'dispose');
+
+    disposeObject3D(mesh);
+    expect(geoSpy).not.toHaveBeenCalled();
+    expect(matSpy).not.toHaveBeenCalled();
+    expect(texSpy).not.toHaveBeenCalled();
+
+    disposeObject3D(mesh, { disposeSharedAssets: true });
+    expect(geoSpy).toHaveBeenCalledTimes(1);
+    expect(matSpy).toHaveBeenCalledTimes(1);
+    expect(texSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AssetCache', () => {
+  afterEach(() => {
+    clearAssetCache();
+  });
+
+  function createSyntheticGlbScene(label: string) {
+    const group = new THREE.Group();
+    group.name = label;
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const texture = new THREE.Texture();
+    const material = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: texture,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `${label}_mesh`;
+    group.add(mesh);
+    return { group, geometry, material, texture, mesh };
+  }
+
+  it('caches GLB prototypes, deduplicates in-flight loads, and isolates instance materials', async () => {
+    clearAssetCache();
+    let loaderCalls = 0;
+    const created = createSyntheticGlbScene('blazer');
+
+    const loaderFactory = (): GlbLoaderLike => ({
+      load: (_url, onLoad) => {
+        loaderCalls += 1;
+        setTimeout(() => onLoad({ scene: created.group }), 5);
+      },
+    });
+
+    // 동시 3회 in-flight 병합 검증
+    const [inst1, inst2, inst3] = await Promise.all([
+      loadCachedGlbInstance('/assets/top_blazer_01.glb', loaderFactory),
+      loadCachedGlbInstance('/assets/top_blazer_01.glb', loaderFactory),
+      loadCachedGlbInstance('/assets/top_blazer_01.glb', loaderFactory),
+    ]);
+
+    expect(loaderCalls).toBe(1);
+    expect(inst1).not.toBe(inst2);
+    expect(inst2).not.toBe(inst3);
+    expect(getAssetCacheStats()).toEqual({
+      size: 1,
+      inFlight: 0,
+      hits: 2,
+      misses: 1,
+    });
+
+    // 캐시 히트 검증
+    const inst4 = await loadCachedGlbInstance('/assets/top_blazer_01.glb', loaderFactory);
+    expect(loaderCalls).toBe(1);
+    expect(getAssetCacheStats().hits).toBe(3);
+
+    // 인스턴스별 머티리얼 격리 검증
+    applyPartMaterial(inst1, { colorHex: '#112233', roughness: 0.2, metalness: 0.8 });
+    const mesh1 = inst1.children[0] as THREE.Mesh;
+    const mesh2 = inst2.children[0] as THREE.Mesh;
+    expect((mesh1.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('112233');
+    expect((mesh2.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('ffffff');
+    expect(created.material.color.getHexString()).toBe('ffffff');
+
+    // 인스턴스1 해제 시 클론 머티리얼만 해제되고 공유 Geometry/Texture는 유지
+    const geoSpy = vi.spyOn(created.geometry, 'dispose');
+    const texSpy = vi.spyOn(created.texture, 'dispose');
+    const mat1Spy = vi.spyOn(mesh1.material as THREE.Material, 'dispose');
+
+    disposeObject3D(inst1);
+    expect(mat1Spy).toHaveBeenCalledTimes(1);
+    expect(geoSpy).not.toHaveBeenCalled();
+    expect(texSpy).not.toHaveBeenCalled();
+
+    disposeObject3D(inst2);
+    disposeObject3D(inst3);
+    disposeObject3D(inst4);
+  });
+
+  it('evicts the least recently used entry when exceeding MAX_CACHE_ENTRIES and clears cleanly', async () => {
+    clearAssetCache();
+    const scenes = Array.from({ length: MAX_CACHE_ENTRIES + 1 }, (_, i) =>
+      createSyntheticGlbScene(`part_${i}`),
+    );
+    const oldestGeoSpy = vi.spyOn(scenes[0].geometry, 'dispose');
+    const oldestMatSpy = vi.spyOn(scenes[0].material, 'dispose');
+    const oldestTexSpy = vi.spyOn(scenes[0].texture, 'dispose');
+
+    for (let i = 0; i < MAX_CACHE_ENTRIES; i += 1) {
+      await loadCachedGlbInstance(`/assets/part_${i}.glb`, () => ({
+        load: (_url, onLoad) => onLoad({ scene: scenes[i].group }),
+      }));
+    }
+    expect(getAssetCacheStats().size).toBe(MAX_CACHE_ENTRIES);
+    expect(oldestGeoSpy).not.toHaveBeenCalled();
+
+    // 17번째 로드 시 가장 오래된 0번 엔트리 축출 및 sharedAsset 해제
+    await loadCachedGlbInstance(`/assets/part_${MAX_CACHE_ENTRIES}.glb`, () => ({
+      load: (_url, onLoad) => onLoad({ scene: scenes[MAX_CACHE_ENTRIES].group }),
+    }));
+    expect(getAssetCacheStats().size).toBe(MAX_CACHE_ENTRIES);
+    expect(oldestGeoSpy).toHaveBeenCalledTimes(1);
+    expect(oldestMatSpy).toHaveBeenCalledTimes(1);
+    expect(oldestTexSpy).toHaveBeenCalledTimes(1);
+
+    const secondGeoSpy = vi.spyOn(scenes[1].geometry, 'dispose');
+    clearAssetCache();
+    expect(secondGeoSpy).toHaveBeenCalledTimes(1);
+    expect(getAssetCacheStats()).toEqual({
+      size: 0,
+      inFlight: 0,
+      hits: 0,
+      misses: 0,
+    });
+  });
+
+  it('ignores stale in-flight completions after clearAssetCache() and disposes stale resources', async () => {
+    clearAssetCache();
+    const stale = createSyntheticGlbScene('stale_glb');
+    const fresh = createSyntheticGlbScene('fresh_glb');
+
+    const staleGeoSpy = vi.spyOn(stale.geometry, 'dispose');
+    const staleMatSpy = vi.spyOn(stale.material, 'dispose');
+    const staleTexSpy = vi.spyOn(stale.texture, 'dispose');
+
+    const staleLoadHolder: {
+      callback?: (gltf: { scene: THREE.Group }) => void;
+    } = {};
+    const stalePromise = loadCachedGlbInstance('/assets/race.glb', () => ({
+      load: (_url, onLoad) => {
+        staleLoadHolder.callback = onLoad;
+      },
+    }));
+
+    expect(getAssetCacheStats().inFlight).toBe(1);
+
+    clearAssetCache();
+    expect(getAssetCacheStats()).toEqual({
+      size: 0,
+      inFlight: 0,
+      hits: 0,
+      misses: 0,
+    });
+
+    if (!staleLoadHolder.callback) {
+      throw new Error('Expected stale loader callback to be captured');
+    }
+    staleLoadHolder.callback({ scene: stale.group });
+
+    await expect(stalePromise).rejects.toThrow(/초기화/);
+    expect(getAssetCacheStats().size).toBe(0);
+    expect(staleGeoSpy).toHaveBeenCalledTimes(1);
+    expect(staleMatSpy).toHaveBeenCalledTimes(1);
+    expect(staleTexSpy).toHaveBeenCalledTimes(1);
+
+    const freshInstance = await loadCachedGlbInstance('/assets/race.glb', () => ({
+      load: (_url, onLoad) => onLoad({ scene: fresh.group }),
+    }));
+    expect(getAssetCacheStats().size).toBe(1);
+    expect(freshInstance.name).toBe('fresh_glb');
+    disposeObject3D(freshInstance);
+  });
+});
+
+describe('SlotAnchor synchronization', () => {
+  it('computes slot anchor Y offset and applies it to non-morph parts', () => {
+    expect(computeSlotAnchorOffsetY('hair', 0.5)).toBe(0);
+    expect(computeSlotAnchorOffsetY('shoes', 1.0)).toBe(0);
+    expect(computeSlotAnchorOffsetY('glasses', 1.0)).toBeCloseTo(
+      HEIGHT_MORPH_SPAN * 0.5 * SLOT_ANCHOR_HEIGHT_M.glasses,
+      6,
+    );
+
+    const group = new THREE.Group();
+    applySlotAnchorTransform(group, 'necklace', {
+      morph_chest_scale: 0.5,
+      morph_waist_scale: 0.5,
+      morph_hip_scale: 0.5,
+      morph_shoulder_width: 0.5,
+      morph_height_scale: 0.8,
+    });
+    expect(group.position.y).toBeCloseTo(
+      HEIGHT_MORPH_SPAN * 0.3 * SLOT_ANCHOR_HEIGHT_M.necklace,
+      6,
+    );
+  });
 });
 
 describe('MakeupCompositor', () => {
@@ -439,9 +660,22 @@ describe('MakeupCompositor', () => {
     // 매 업데이트마다 텍스처를 재생성하지 않고 동일 인스턴스 재사용
     expect(updated1).toBe(initialTexture);
     expect(updated2).toBe(initialTexture);
+    expect(compositor.getRedrawCount()).toBe(2);
     expect(compositor.getLipGlossFactor()).toBeCloseTo(0.72, 6);
     expect(mockCtx.fillRect).toHaveBeenCalled();
     expect(mockCtx.ellipse).toHaveBeenCalled();
+
+    // 동일 입력 반복 시 더티-키 캐시 적중으로 재그리기 생략
+    const fillRectCallsBefore = (mockCtx.fillRect as ReturnType<typeof vi.fn>).mock.calls.length;
+    const updatedDuplicate = compositor.update('#D9B193', {
+      ...DEFAULT_OUTFIT_STATE.makeup,
+      lip: { colorHex: '#B83248', opacity: 0.9, gloss: 0.8 },
+    });
+    expect(updatedDuplicate).toBe(initialTexture);
+    expect(compositor.getRedrawCount()).toBe(2);
+    expect((mockCtx.fillRect as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      fillRectCallsBefore,
+    );
 
     const textureDisposeSpy = vi.spyOn(initialTexture, 'dispose');
     compositor.dispose();

@@ -16,9 +16,11 @@ import {
   catalogItemSchema,
   cloneOutfitState,
   hexColorSchema,
+  inferenceRuntimeResponseSchema,
   measurementsToBetas,
   outfitStateSchema,
   savedOutfitRecordSchema,
+  type InferenceRuntimeInfo,
 } from './schemas';
 
 export type ApiMode = 'live' | 'local';
@@ -111,6 +113,21 @@ function isNetworkUnavailableError(error: unknown): boolean {
 
 function isTransientGatewayStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504;
+}
+
+function buildHttpError(actionLabel: string, status: number): Error {
+  if (status === 401) {
+    return new Error(
+      `${actionLabel} 실패: 로그인이 필요하거나 세션이 만료되었습니다. 다시 로그인해 주세요. (HTTP 401)`,
+    );
+  }
+  if (status === 403) {
+    return new Error(`${actionLabel} 실패: 접근 권한이 없습니다. (HTTP 403)`);
+  }
+  if (status === 404) {
+    return new Error(`${actionLabel} 실패: 요청한 대상을 찾을 수 없습니다. (HTTP 404)`);
+  }
+  return new Error(`${actionLabel}에 실패했습니다. (HTTP ${status})`);
 }
 
 function readLocalOutfits(): SavedOutfitRecord[] {
@@ -221,6 +238,46 @@ function advanceLocalMockJob(jobId: string): AvatarJobResponse {
   });
 }
 
+export async function fetchInferenceRuntime(
+  accessToken?: string | null,
+): Promise<ApiResult<InferenceRuntimeInfo>> {
+  const url = `${getApiBaseUrl()}/api/v1/avatars/runtime`;
+
+  const localFallback = (reason: string): ApiResult<InferenceRuntimeInfo> => ({
+    data: inferenceRuntimeResponseSchema.parse({
+      configuredMode: 'mock',
+      effectiveMode: 'mock',
+      torchInstalled: false,
+      cudaAvailable: false,
+      cudaDeviceName: null,
+      modelDirConfigured: false,
+      weightsReady: false,
+      modelFilesFound: [],
+      fallbackReason: reason,
+    }),
+    apiMode: 'local',
+  });
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: buildAuthHeaders(accessToken),
+    });
+
+    if (isTransientGatewayStatus(response.status) || !response.ok) {
+      return localFallback(
+        `백엔드 런타임 진단 응답 오류 (HTTP ${response.status}) — 로컬 Mock 모드로 동작합니다.`,
+      );
+    }
+
+    const payload: unknown = await response.json();
+    const validated = inferenceRuntimeResponseSchema.parse(payload);
+    return { data: validated, apiMode: 'live' };
+  } catch {
+    return localFallback('백엔드 서버에 연결할 수 없어 로컬 Mock 모드로 동작 중입니다.');
+  }
+}
+
 export async function reconstructAvatar(
   input: ReconstructAvatarInput,
   accessToken?: string | null,
@@ -267,7 +324,7 @@ export async function reconstructAvatar(
     }
 
     if (!response.ok) {
-      throw new Error(`아바타 복원 요청에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('아바타 복원 요청', response.status);
     }
 
     const payload: unknown = await response.json();
@@ -302,7 +359,7 @@ export async function getAvatarJob(
     }
 
     if (!response.ok) {
-      throw new Error(`아바타 복원 상태 조회에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('아바타 복원 상태 조회', response.status);
     }
 
     const payload: unknown = await response.json();
@@ -341,7 +398,7 @@ export async function fetchCatalog(
     }
 
     if (!response.ok) {
-      throw new Error(`카탈로그 조회에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('카탈로그 조회', response.status);
     }
 
     const payload: unknown = await response.json();
@@ -371,7 +428,7 @@ export async function listOutfits(
     }
 
     if (!response.ok) {
-      throw new Error(`저장된 코디 목록 조회에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('저장된 코디 목록 조회', response.status);
     }
 
     const payload: unknown = await response.json();
@@ -435,7 +492,7 @@ export async function saveOutfit(
     }
 
     if (!response.ok) {
-      throw new Error(`코디 저장에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('코디 저장', response.status);
     }
 
     const payload: unknown = await response.json();
@@ -476,7 +533,7 @@ export async function deleteOutfit(
     }
 
     if (!response.ok) {
-      throw new Error(`코디 삭제에 실패했습니다. (HTTP ${response.status})`);
+      throw buildHttpError('코디 삭제', response.status);
     }
 
     return { data: { deleted: true, id: outfitId }, apiMode: 'live' };

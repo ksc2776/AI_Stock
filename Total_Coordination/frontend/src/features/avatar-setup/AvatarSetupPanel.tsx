@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Camera,
   CheckCircle2,
+  Cpu,
   Loader2,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -14,10 +16,11 @@ import {
   MORPH_TARGET_KEYS,
   type AvatarJobStatus,
   type BodyMeasurementsCm,
+  type InferenceMode,
   type MorphTargetKey,
 } from '@contracts/catalog_types';
-import { getAvatarJob, reconstructAvatar } from '../../lib/api';
-import { MEASUREMENT_RANGES } from '../../lib/schemas';
+import { fetchInferenceRuntime, getAvatarJob, reconstructAvatar } from '../../lib/api';
+import { MEASUREMENT_RANGES, type InferenceRuntimeInfo } from '../../lib/schemas';
 import { useCoordinatorStore } from '../../store/useCoordinatorStore';
 
 const SKIN_TONE_SWATCHES = [
@@ -66,6 +69,12 @@ const JOB_STATUS_META: Readonly<
   },
 };
 
+const RUNTIME_MODE_BADGE: Readonly<Record<InferenceMode, string>> = {
+  cuda: 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200',
+  cpu: 'border-sky-400/40 bg-sky-400/15 text-sky-200',
+  mock: 'border-amber-400/40 bg-amber-400/15 text-amber-200',
+};
+
 export function AvatarSetupPanel() {
   const avatar = useCoordinatorStore((state) => state.avatar);
   const activeJob = useCoordinatorStore((state) => state.activeJob);
@@ -80,9 +89,12 @@ export function AvatarSetupPanel() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [runtimeInfo, setRuntimeInfo] = useState<InferenceRuntimeInfo | null>(null);
+  const [isLoadingRuntime, setIsLoadingRuntime] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const runtimeReqSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -93,6 +105,26 @@ export function AvatarSetupPanel() {
       }
     };
   }, []);
+
+  const loadRuntimeInfo = useCallback(async () => {
+    const reqSeq = ++runtimeReqSeqRef.current;
+    setIsLoadingRuntime(true);
+    try {
+      const response = await fetchInferenceRuntime(accessToken);
+      if (!isMountedRef.current || reqSeq !== runtimeReqSeqRef.current) {
+        return;
+      }
+      setRuntimeInfo(response.data);
+    } finally {
+      if (isMountedRef.current && reqSeq === runtimeReqSeqRef.current) {
+        setIsLoadingRuntime(false);
+      }
+    }
+  }, [accessToken]);
+
+  useEffect(() => {
+    void loadRuntimeInfo();
+  }, [loadRuntimeInfo]);
 
   useEffect(() => {
     return () => {
@@ -226,6 +258,71 @@ export function AvatarSetupPanel() {
 
   return (
     <div className="space-y-5">
+      {/* 추론 엔진 런타임 진단 카드 */}
+      <section className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-[#d4a574]" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-slate-100">추론 엔진 런타임 상태</h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {runtimeInfo ? (
+              <span
+                data-testid="runtime-mode-badge"
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  RUNTIME_MODE_BADGE[runtimeInfo.effectiveMode]
+                }`}
+              >
+                {runtimeInfo.effectiveMode.toUpperCase()}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void loadRuntimeInfo()}
+              disabled={isLoadingRuntime}
+              aria-label="런타임 상태 새로고침"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoadingRuntime ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </div>
+
+        {runtimeInfo ? (
+          <div className="mt-2.5 space-y-1.5 text-[11px] text-slate-300">
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 p-2.5">
+              <div>
+                <span className="text-slate-500">PyTorch</span>
+                <p className="font-medium text-slate-200">
+                  {runtimeInfo.torchInstalled ? '설치됨' : '미설치'}
+                </p>
+              </div>
+              <div>
+                <span className="text-slate-500">SMPL-X 가중치</span>
+                <p className="font-medium text-slate-200">
+                  {runtimeInfo.weightsReady
+                    ? `준비됨 (${runtimeInfo.modelFilesFound.length}개)`
+                    : '미준비'}
+                </p>
+              </div>
+            </div>
+            {runtimeInfo.cudaAvailable && runtimeInfo.cudaDeviceName ? (
+              <p className="text-[11px] text-emerald-300/90">
+                CUDA 디바이스: <span className="font-mono">{runtimeInfo.cudaDeviceName}</span>
+              </p>
+            ) : null}
+            {runtimeInfo.fallbackReason ? (
+              <p className="text-[11px] text-slate-400">{runtimeInfo.fallbackReason}</p>
+            ) : null}
+          </div>
+        ) : (
+          <p className="mt-2 text-xs text-slate-400">런타임 상태를 확인하는 중...</p>
+        )}
+      </section>
+
       {/* 사진 업로드 영역 */}
       <section className="rounded-2xl border border-slate-800/90 bg-slate-900/60 p-4">
         <div className="flex items-center justify-between gap-2">

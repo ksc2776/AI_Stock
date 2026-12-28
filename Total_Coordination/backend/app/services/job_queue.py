@@ -24,6 +24,7 @@ class JobQueue:
     def __init__(self, settings: Settings, supabase: SupabaseClient) -> None:
         self.settings = settings
         self.supabase = supabase
+        self._inference_semaphore = asyncio.Semaphore(settings.max_concurrent_inferences)
 
     async def create_job(
         self,
@@ -56,8 +57,13 @@ class JobQueue:
         )
         return job
 
-    async def get_job(self, job_id: UUID) -> AvatarJobResponse | None:
-        return await self.supabase.get_avatar_job(job_id)
+    async def get_job(
+        self,
+        job_id: UUID,
+        *,
+        user_id: UUID | None = None,
+    ) -> AvatarJobResponse | None:
+        return await self.supabase.get_avatar_job(job_id, user_id=user_id)
 
     async def process_job(
         self,
@@ -94,13 +100,14 @@ class JobQueue:
         )
 
         try:
-            if image_bytes:
+            resolved_image_bytes = image_bytes
+            if resolved_image_bytes:
                 ext = _ALLOWED_EXTENSIONS.get(image_content_type or "image/jpeg", ".jpg")
                 owner_prefix = str(user_id) if user_id is not None else "guest"
                 target_path = f"{owner_prefix}/{job_id}{ext}"
                 stored_path = await self.supabase.upload_private_image(
                     target_path,
-                    image_bytes,
+                    resolved_image_bytes,
                     content_type=image_content_type or "image/jpeg",
                 )
                 # 업로드 직후 만료형(<= 900초) Signed URL 발급 가능성을 검증한다.
@@ -108,15 +115,22 @@ class JobQueue:
                     stored_path,
                     expires_in=self.settings.signed_url_expires_in,
                 )
+            elif stored_path:
+                resolved_image_bytes = await self.supabase.download_private_image(
+                    stored_path,
+                    user_id=user_id,
+                    max_bytes=self.settings.max_upload_size_bytes,
+                )
 
-            profile = await asyncio.to_thread(
-                reconstruct_avatar,
-                measurements,
-                image_bytes=image_bytes,
-                skin_tone_override=skin_tone_override,
-                configured_mode=self.settings.inference_mode,
-                model_dir=self.settings.smplx_model_dir,
-            )
+            async with self._inference_semaphore:
+                profile = await asyncio.to_thread(
+                    reconstruct_avatar,
+                    measurements,
+                    image_bytes=resolved_image_bytes,
+                    skin_tone_override=skin_tone_override,
+                    configured_mode=self.settings.inference_mode,
+                    model_dir=self.settings.smplx_model_dir,
+                )
 
             completed_job = AvatarJobResponse(
                 jobId=job_id,

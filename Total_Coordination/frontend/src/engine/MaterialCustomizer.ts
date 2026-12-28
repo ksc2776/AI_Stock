@@ -9,6 +9,8 @@ export interface PartMaterialOptions {
 export interface DisposeObject3DOptions {
   /** true로 설정하면 userData.externalTexture === true 인 텍스처도 해제한다 (기본값: false) */
   disposeExternalTextures?: boolean;
+  /** true로 설정하면 userData.sharedAsset === true 인 공유 캐시 리소스도 해제한다 (기본값: false) */
+  disposeSharedAssets?: boolean;
 }
 
 const FACE_MESH_PATTERN = /(^face_mesh$|face|head)/i;
@@ -166,7 +168,7 @@ export function applySkinTone(
   });
 }
 
-function collectMaterialTextures(material: THREE.Material): THREE.Texture[] {
+export function collectMaterialTextures(material: THREE.Material): THREE.Texture[] {
   const textures: THREE.Texture[] = [];
 
   const pushIfTexture = (candidate: unknown): void => {
@@ -214,23 +216,33 @@ function isExternalTexture(texture: THREE.Texture): boolean {
   return Boolean(userData && userData.externalTexture === true);
 }
 
+function isSharedAsset(resource: { userData?: Record<string, unknown> }): boolean {
+  const userData: Record<string, unknown> | undefined = resource.userData;
+  return Boolean(userData && userData.sharedAsset === true);
+}
+
 /**
  * Object3D 트리 내 모든 Mesh/Line/Points의 BufferGeometry, Material(배열 포함),
  * 그리고 모든 텍스처 슬롯(map, normalMap, roughnessMap, metalnessMap, emissiveMap, aoMap, alphaMap 등)을
  * 중복 없이 추적하여 안전하게 `.dispose()` 호출한다.
- * 외부 소유 텍스처(`texture.userData.externalTexture === true`)는 기본적으로 보호한다.
+ * 외부 소유 텍스처(`texture.userData.externalTexture === true`)와
+ * 캐시 공유 에셋(`userData.sharedAsset === true`)은 기본적으로 보호한다.
  */
 export function disposeObject3D(
   root: THREE.Object3D,
   options: DisposeObject3DOptions = {},
 ): void {
   const disposeExternalTextures = options.disposeExternalTextures === true;
+  const disposeSharedAssets = options.disposeSharedAssets === true;
   const disposedGeometries = new Set<THREE.BufferGeometry>();
   const disposedMaterials = new Set<THREE.Material>();
   const disposedTextures = new Set<THREE.Texture>();
 
   const disposeMaterial = (material: THREE.Material | null | undefined): void => {
     if (!material || disposedMaterials.has(material)) {
+      return;
+    }
+    if (!disposeSharedAssets && isSharedAsset(material)) {
       return;
     }
     disposedMaterials.add(material);
@@ -241,6 +253,9 @@ export function disposeObject3D(
         continue;
       }
       if (!disposeExternalTextures && isExternalTexture(texture)) {
+        continue;
+      }
+      if (!disposeSharedAssets && isSharedAsset(texture)) {
         continue;
       }
       disposedTextures.add(texture);
@@ -257,7 +272,11 @@ export function disposeObject3D(
       node instanceof THREE.Points
     ) {
       const geometry = node.geometry;
-      if (geometry instanceof THREE.BufferGeometry && !disposedGeometries.has(geometry)) {
+      if (
+        geometry instanceof THREE.BufferGeometry &&
+        !disposedGeometries.has(geometry) &&
+        (disposeSharedAssets || !isSharedAsset(geometry))
+      ) {
         disposedGeometries.add(geometry);
         geometry.dispose();
       }

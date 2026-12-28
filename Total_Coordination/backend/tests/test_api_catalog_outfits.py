@@ -2,9 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 from uuid import uuid4
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.schemas.outfit import OutfitState, SavedOutfitCreateRequest
+from app.services.supabase_client import SupabaseClient
+
+
+def _make_jwt(sub: str) -> str:
+    header = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b"=").decode("ascii")
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"sub": sub}).encode("utf-8"))
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    return f"{header}.{payload}.sig"
 
 EXPECTED_CATALOG_IDS = {
     "hair_bob_01",
@@ -137,4 +156,122 @@ def test_outfits_omits_none_optional_pbr_fields_and_preserves_null_parts(
     assert "metalness" not in response_parts["bottom"]
     assert "metalness" not in response_parts["shoes"]
     assert "roughness" not in response_parts["accessories"][0]
+
+
+def test_outfits_bearer_auth_precedence_and_cross_user_delete_blocked(
+    client: TestClient,
+) -> None:
+    owner_id = str(uuid4())
+    other_id = str(uuid4())
+    owner_token = _make_jwt(owner_id)
+    other_token = _make_jwt(other_id)
+
+    # body.userId를 다른 ID로 위조해도 Bearer 토큰의 owner_id가 우선 바인딩되어야 함
+    create_res = client.post(
+        "/api/v1/outfits",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "소유자 코디",
+            "userId": other_id,
+            "stateJson": _sample_outfit_state("소유자 코디"),
+        },
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["userId"] == owner_id
+    outfit_id = created["id"]
+
+    # 타 사용자 토큰으로 목록 조회 시 노출되지 않음
+    other_list = client.get(
+        "/api/v1/outfits",
+        headers={"Authorization": f"Bearer {other_token}"},
+        params={"userId": owner_id},
+    )
+    assert other_list.status_code == 200
+    assert other_list.json() == []
+
+    # 타 사용자 토큰으로 삭제 시도 시 404 차단 및 원본 유지
+    blocked_del = client.delete(
+        f"/api/v1/outfits/{outfit_id}",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert blocked_del.status_code == 404
+
+    owner_list = client.get(
+        "/api/v1/outfits",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert owner_list.status_code == 200
+    assert len(owner_list.json()) == 1
+
+    # 소유자 토큰으로 삭제 시 정상 204
+    owner_del = client.delete(
+        f"/api/v1/outfits/{outfit_id}",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert owner_del.status_code == 204
+
+
+def test_guest_outfit_cannot_be_deleted_by_authenticated_user(
+    client: TestClient,
+) -> None:
+    create_res = client.post(
+        "/api/v1/outfits",
+        json={
+            "name": "게스트 코디",
+            "stateJson": _sample_outfit_state("게스트 코디"),
+        },
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["userId"] is None
+    outfit_id = created["id"]
+
+    other_token = _make_jwt(str(uuid4()))
+    blocked_del = client.delete(
+        f"/api/v1/outfits/{outfit_id}",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert blocked_del.status_code == 404
+
+    list_res = client.get("/api/v1/outfits")
+    assert list_res.status_code == 200
+    assert any(item["id"] == outfit_id for item in list_res.json())
+
+
+def test_supabase_delete_failure_preserves_memory_outfit() -> None:
+    user_id = uuid4()
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path.endswith("/rest/v1/saved_outfits"):
+            return httpx.Response(201, json=[])
+        if request.method == "DELETE" and request.url.path.endswith("/rest/v1/saved_outfits"):
+            return httpx.Response(500, json={"message": "Internal Server Error"})
+        return httpx.Response(404)
+
+    settings = Settings(
+        INFERENCE_MODE="mock",
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY="test-service-role-key",
+    )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+            supabase = SupabaseClient(settings, http_client=http_client)
+            payload = SavedOutfitCreateRequest(
+                userId=user_id,
+                name="원격 오류 보존 테스트",
+                stateJson=OutfitState.model_validate(
+                    _sample_outfit_state("원격 오류 보존 테스트")
+                ),
+            )
+            record = await supabase.create_outfit(payload)
+            assert record.id in supabase._memory_outfits
+
+            with pytest.raises(httpx.HTTPStatusError):
+                await supabase.delete_outfit(record.id, user_id=user_id)
+
+            assert record.id in supabase._memory_outfits
+
+    asyncio.run(_run())
 

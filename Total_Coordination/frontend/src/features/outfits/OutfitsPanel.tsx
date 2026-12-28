@@ -26,6 +26,7 @@ export function OutfitsPanel() {
   const outfit = useCoordinatorStore((state) => state.outfit);
   const savedOutfits = useCoordinatorStore((state) => state.savedOutfits);
   const apiMode = useCoordinatorStore((state) => state.apiMode);
+  const lastValidationError = useCoordinatorStore((state) => state.lastValidationError);
   const setOutfitName = useCoordinatorStore((state) => state.setOutfitName);
   const saveCurrentOutfit = useCoordinatorStore((state) => state.saveCurrentOutfit);
   const loadOutfit = useCoordinatorStore((state) => state.loadOutfit);
@@ -144,6 +145,14 @@ export function OutfitsPanel() {
         {statusMessage ? (
           <p className="mt-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-200">
             {statusMessage}
+          </p>
+        ) : null}
+        {lastValidationError ? (
+          <p
+            role="alert"
+            className="mt-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200"
+          >
+            {lastValidationError}
           </p>
         ) : null}
       </section>
