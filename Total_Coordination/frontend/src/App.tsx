@@ -1,8 +1,9 @@
-import { useEffect, type ComponentType } from 'react';
+import { useCallback, useEffect, type ComponentType } from 'react';
 import {
   AlertTriangle,
   Bookmark,
   Loader2,
+  Lock,
   ScanFace,
   Sparkles,
   Wifi,
@@ -11,7 +12,9 @@ import {
 } from 'lucide-react';
 import { BASE_AVATAR_URL, type CameraPreset } from '@contracts/catalog_types';
 import { SceneCanvas } from './engine/SceneCanvas';
+import { AuthProvider, useAuth } from './features/auth/AuthContext';
 import { AuthPanel } from './features/auth/AuthPanel';
+import { ProtectedRoute } from './features/auth/ProtectedRoute';
 import { AvatarSetupPanel } from './features/avatar-setup/AvatarSetupPanel';
 import { OutfitsPanel } from './features/outfits/OutfitsPanel';
 import { WardrobePanel } from './features/wardrobe/WardrobePanel';
@@ -21,10 +24,11 @@ const SIDEBAR_TABS: readonly {
   id: SidebarTab;
   label: string;
   icon: ComponentType<{ className?: string }>;
+  protected?: boolean;
 }[] = [
   { id: 'wardrobe', label: '코디네이션', icon: Sparkles },
-  { id: 'avatar', label: '아바타 복원', icon: ScanFace },
-  { id: 'outfits', label: '저장된 코디', icon: Bookmark },
+  { id: 'avatar', label: '아바타 복원', icon: ScanFace, protected: true },
+  { id: 'outfits', label: '저장된 코디', icon: Bookmark, protected: true },
 ];
 
 const CAMERA_PRESETS: readonly { id: CameraPreset; label: string }[] = [
@@ -33,7 +37,31 @@ const CAMERA_PRESETS: readonly { id: CameraPreset; label: string }[] = [
   { id: 'face', label: '얼굴' },
 ];
 
-export default function App() {
+function pathnameToTab(pathname: string): SidebarTab | null {
+  switch (pathname) {
+    case '/avatar':
+      return 'avatar';
+    case '/outfits':
+      return 'outfits';
+    case '/':
+    case '/wardrobe':
+      return 'wardrobe';
+    default:
+      return null;
+  }
+}
+
+function tabToPathname(tab: SidebarTab): string {
+  if (tab === 'avatar') {
+    return '/avatar';
+  }
+  if (tab === 'outfits') {
+    return '/outfits';
+  }
+  return '/';
+}
+
+function AtelierWorkspace() {
   const avatar = useCoordinatorStore((state) => state.avatar);
   const outfit = useCoordinatorStore((state) => state.outfit);
   const catalog = useCoordinatorStore((state) => state.catalog);
@@ -52,10 +80,44 @@ export default function App() {
   const syncCatalog = useCoordinatorStore((state) => state.syncCatalog);
   const syncOutfits = useCoordinatorStore((state) => state.syncOutfits);
 
+  const { isConfigured, isAuthenticated } = useAuth();
+
+  const handleSelectTab = useCallback(
+    (tab: SidebarTab) => {
+      setActiveSidebarTab(tab);
+      if (typeof window !== 'undefined') {
+        const nextPath = tabToPathname(tab);
+        if (window.location.pathname !== nextPath) {
+          window.history.pushState({}, '', nextPath);
+        }
+      }
+    },
+    [setActiveSidebarTab],
+  );
+
   useEffect(() => {
     void syncCatalog();
     void syncOutfits();
   }, [syncCatalog, syncOutfits]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const initialTab = pathnameToTab(window.location.pathname);
+    if (initialTab && initialTab !== useCoordinatorStore.getState().activeSidebarTab) {
+      setActiveSidebarTab(initialTab);
+    }
+
+    const handlePopState = () => {
+      const nextTab = pathnameToTab(window.location.pathname);
+      if (nextTab) {
+        setActiveSidebarTab(nextTab);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [setActiveSidebarTab]);
 
   const equippedCount =
     Number(outfit.parts.hair !== null) +
@@ -214,12 +276,13 @@ export default function App() {
             {SIDEBAR_TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeSidebarTab === tab.id;
+              const showLock = Boolean(tab.protected && isConfigured && !isAuthenticated);
               return (
                 <button
                   key={tab.id}
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
-                  onClick={() => setActiveSidebarTab(tab.id)}
+                  onClick={() => handleSelectTab(tab.id)}
                   className={`flex items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 text-xs font-medium transition ${
                     isActive
                       ? 'border-[#d4a574] text-[#f2d2ab]'
@@ -228,6 +291,9 @@ export default function App() {
                 >
                   <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{tab.label}</span>
+                  {showLock ? (
+                    <Lock className="h-3 w-3 text-[#d4a574]/80" aria-hidden="true" />
+                  ) : null}
                 </button>
               );
             })}
@@ -252,11 +318,35 @@ export default function App() {
 
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             {activeSidebarTab === 'wardrobe' ? <WardrobePanel /> : null}
-            {activeSidebarTab === 'avatar' ? <AvatarSetupPanel /> : null}
-            {activeSidebarTab === 'outfits' ? <OutfitsPanel /> : null}
+            {activeSidebarTab === 'avatar' ? (
+              <ProtectedRoute
+                featureLabel="3D 아바타 복원"
+                description="로그인 후 개인 체형 복원 Job과 클라우드 프로필을 이용할 수 있습니다."
+                targetTab="avatar"
+              >
+                <AvatarSetupPanel />
+              </ProtectedRoute>
+            ) : null}
+            {activeSidebarTab === 'outfits' ? (
+              <ProtectedRoute
+                featureLabel="저장된 코디"
+                description="로그인 후 나만의 3D 코디를 클라우드에 저장하고 불러올 수 있습니다."
+                targetTab="outfits"
+              >
+                <OutfitsPanel />
+              </ProtectedRoute>
+            ) : null}
           </div>
         </aside>
       </main>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AtelierWorkspace />
+    </AuthProvider>
   );
 }

@@ -96,17 +96,22 @@ class SupabaseClient:
             and access_token
             and access_token.strip()
         ):
-            apikey = self.settings.supabase_anon_key or self.settings.supabase_service_role_key
+            apikey = self.settings.supabase_client_key
             assert apikey is not None
             headers = {
                 "apikey": apikey,
                 "Authorization": f"Bearer {access_token.strip()}",
             }
-        else:
-            assert self.settings.supabase_service_role_key is not None
+        elif self.settings.supabase_service_role_key:
             headers = {
                 "apikey": self.settings.supabase_service_role_key,
                 "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
+            }
+        else:
+            apikey = self.settings.supabase_client_key
+            assert apikey is not None
+            headers = {
+                "apikey": apikey,
             }
         if extra:
             headers.update(extra)
@@ -129,7 +134,7 @@ class SupabaseClient:
             return None
 
         url = f"{self._base_url()}/auth/v1/user"
-        apikey = self.settings.supabase_anon_key or self.settings.supabase_service_role_key
+        apikey = self.settings.supabase_client_key
         assert apikey is not None
         try:
             response = await self._client.get(

@@ -32,6 +32,10 @@ class Settings(BaseSettings):
         default=None,
         alias="SUPABASE_SERVICE_ROLE_KEY",
     )
+    supabase_publishable_key: str | None = Field(
+        default=None,
+        alias="SUPABASE_PUBLISHABLE_KEY",
+    )
     supabase_anon_key: str | None = Field(default=None, alias="SUPABASE_ANON_KEY")
     supabase_rls_passthrough: bool = Field(
         default=True,
@@ -96,6 +100,7 @@ class Settings(BaseSettings):
     @field_validator(
         "supabase_url",
         "supabase_service_role_key",
+        "supabase_publishable_key",
         "supabase_anon_key",
         "smplx_model_dir",
         mode="before",
@@ -139,8 +144,22 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
     @property
+    def supabase_client_key(self) -> str | None:
+        return (
+            self.supabase_publishable_key
+            or self.supabase_anon_key
+            or self.supabase_service_role_key
+        )
+
+    @property
     def supabase_configured(self) -> bool:
-        return bool(self.supabase_url and self.supabase_service_role_key)
+        return bool(
+            self.supabase_url
+            and (
+                self.supabase_service_role_key
+                or (self.supabase_rls_passthrough and self.supabase_client_key)
+            )
+        )
 
     @property
     def is_production(self) -> bool:

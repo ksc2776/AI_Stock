@@ -48,6 +48,7 @@ function resetStore() {
 
 describe('App UI panels & store integration', () => {
   beforeEach(() => {
+    window.history.replaceState({}, '', '/');
     resetStore();
     window.localStorage.clear();
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));

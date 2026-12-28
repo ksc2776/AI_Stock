@@ -1011,3 +1011,76 @@ def test_download_handles_non_numeric_content_length_and_storage_rls_passthrough
         assert auth_header == f"Bearer {user_jwt}"
         assert api_key == "test-anon-key"
 
+
+def test_publishable_key_only_enables_rls_passthrough_and_blocks_unauthenticated_routes() -> None:
+    user_id = uuid4()
+    user_jwt = "publishable-mode-user-jwt"
+    recorded: list[tuple[str, str, str | None, str | None]] = []
+
+    settings = Settings(
+        APP_ENV="production",
+        INFERENCE_MODE="mock",
+        SUPABASE_URL="https://example.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY=None,
+        SUPABASE_PUBLISHABLE_KEY="sb_publishable_test_key",
+        SUPABASE_ANON_KEY=None,
+        SUPABASE_RLS_PASSTHROUGH=True,
+    )
+    assert settings.supabase_configured is True
+    assert settings.supabase_client_key == "sb_publishable_test_key"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        recorded.append(
+            (
+                request.method,
+                request.url.path,
+                request.headers.get("apikey"),
+                request.headers.get("authorization"),
+            )
+        )
+        if request.url.path == "/auth/v1/user":
+            if request.headers.get("authorization") == f"Bearer {user_jwt}":
+                return httpx.Response(200, json={"id": str(user_id)})
+            return httpx.Response(401, json={"message": "invalid"})
+        if request.url.path == "/rest/v1/catalog_items":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/rest/v1/saved_outfits":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as http_client:
+            app = create_app(settings)
+            mock_supabase = SupabaseClient(settings, http_client=http_client)
+            from app.deps import get_supabase_client
+
+            app.dependency_overrides[get_supabase_client] = lambda: mock_supabase
+            with TestClient(app) as tc:
+                health = tc.get("/health")
+                assert health.status_code == 200
+                assert health.json()["storageMode"] == "supabase"
+
+                catalog = tc.get("/api/v1/catalog")
+                assert catalog.status_code == 200
+
+                unauth_outfits = tc.get("/api/v1/outfits")
+                assert unauth_outfits.status_code == 401
+
+                auth_outfits = tc.get(
+                    "/api/v1/outfits",
+                    headers={"Authorization": f"Bearer {user_jwt}"},
+                )
+                assert auth_outfits.status_code == 200
+                assert auth_outfits.json() == []
+            app.dependency_overrides.clear()
+
+    asyncio.run(_run())
+
+    assert ("GET", "/rest/v1/catalog_items", "sb_publishable_test_key", None) in recorded
+    assert (
+        "GET",
+        "/rest/v1/saved_outfits",
+        "sb_publishable_test_key",
+        f"Bearer {user_jwt}",
+    ) in recorded
+
