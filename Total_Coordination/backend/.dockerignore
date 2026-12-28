@@ -1,0 +1,46 @@
+# 가상환경 및 로컬 캐시
+.venv/
+venv/
+ENV/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# 환경변수 및 시크릿 (이미지 포함 절대 금지)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+
+# SMPL-X 모델 가중치 및 바이너리 자산 (별도 마운트/시크릿 볼륨 사용)
+models/smplx/*.npz
+models/**/*.npz
+models/**/*.pkl
+models/**/*.pt
+models/**/*.pth
+models/**/*.safetensors
+models/**/*.bin
+models/**/*.ckpt
+
+# 테스트 및 불필요한 개발 파일
+tests/
+Dockerfile
+.dockerignore
+pyproject.toml
+requirements-ml.txt
+*.md
+
+# Git 및 OS 메타데이터
+.git/
+.gitignore
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -38,12 +38,13 @@ export function AuthPanel() {
           accessToken: session.access_token,
           isGuest: false,
         });
+        void syncOutfits();
       } else {
         setAuthSession({ userEmail: null, accessToken: null, isGuest: true });
       }
     });
 
-    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
       if (!isMounted) {
         return;
       }
@@ -53,8 +54,14 @@ export function AuthPanel() {
           accessToken: session.access_token,
           isGuest: false,
         });
+        if (event === 'SIGNED_IN') {
+          void syncOutfits();
+        }
       } else {
         setAuthSession({ userEmail: null, accessToken: null, isGuest: true });
+        if (event === 'SIGNED_OUT') {
+          void syncOutfits();
+        }
       }
     });
 
@@ -62,7 +69,7 @@ export function AuthPanel() {
       isMounted = false;
       listener.subscription.unsubscribe();
     };
-  }, [setAuthSession]);
+  }, [setAuthSession, syncOutfits]);
 
   useEffect(() => {
     if (!isModalOpen) {

@@ -133,7 +133,7 @@ async def _parse_multipart_request(
     image_bytes: bytes | None = None
     image_content_type: str | None = None
     if isinstance(upload, UploadFile):
-        content_type = (upload.content_type or "").lower()
+        content_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
         if content_type not in _ALLOWED_IMAGE_TYPES:
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -142,7 +142,7 @@ async def _parse_multipart_request(
         image_bytes = await upload.read(settings.max_upload_size_bytes + 1)
         if len(image_bytes) > settings.max_upload_size_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="업로드 이미지가 최대 허용 크기를 초과했습니다.",
             )
         if not image_bytes:

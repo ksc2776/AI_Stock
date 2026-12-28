@@ -6,8 +6,20 @@ const rawSupabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const supabaseUrl = typeof rawSupabaseUrl === 'string' ? rawSupabaseUrl.trim() : '';
 const supabaseAnonKey = typeof rawSupabaseAnonKey === 'string' ? rawSupabaseAnonKey.trim() : '';
 
+function isValidHttpUrl(value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export const isSupabaseConfigured: boolean =
-  supabaseUrl.length > 0 && supabaseAnonKey.length > 0;
+  isValidHttpUrl(supabaseUrl) && supabaseAnonKey.length > 0;
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {

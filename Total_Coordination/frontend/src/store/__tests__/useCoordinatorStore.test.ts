@@ -353,4 +353,26 @@ describe('useCoordinatorStore actions & local fallback flows', () => {
     const parsedProfile = avatarProfileSchema.safeParse(completed.data.result);
     expect(parsedProfile.success).toBe(true);
   });
+
+  it('throws clear Korean errors when polling a live avatar job fails with network error or 503', async () => {
+    const liveJobId = '11111111-1111-4111-8111-111111111111';
+
+    // Network error (stubbed in beforeEach)
+    await expect(getAvatarJob(liveJobId)).rejects.toThrow(
+      '아바타 복원 상태 조회 실패: 백엔드 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+    );
+
+    // Transient gateway 503
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({ detail: 'Service Unavailable' }),
+      }),
+    );
+    await expect(getAvatarJob(liveJobId)).rejects.toThrow(
+      '아바타 복원 상태 조회에 실패했습니다. (HTTP 503)',
+    );
+  });
 });

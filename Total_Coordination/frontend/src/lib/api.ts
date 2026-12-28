@@ -360,7 +360,7 @@ export async function getAvatarJob(
     });
 
     if (isTransientGatewayStatus(response.status)) {
-      return { data: advanceLocalMockJob(jobId), apiMode: 'local' };
+      throw buildHttpError('아바타 복원 상태 조회', response.status);
     }
 
     if (!response.ok) {
@@ -372,7 +372,9 @@ export async function getAvatarJob(
     return { data: validated, apiMode: 'live' };
   } catch (error) {
     if (isNetworkUnavailableError(error)) {
-      return { data: advanceLocalMockJob(jobId), apiMode: 'local' };
+      throw new Error(
+        '아바타 복원 상태 조회 실패: 백엔드 서버에 일시적으로 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+      );
     }
     throw error;
   }

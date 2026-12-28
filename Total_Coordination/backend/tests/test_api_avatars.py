@@ -402,3 +402,42 @@ def test_get_avatar_job_isolates_other_user_with_404(client: TestClient) -> None
         headers={"Authorization": f"Bearer {owner_token}"},
     )
     assert owner_res.status_code == 200
+
+
+def test_reconstruct_multipart_accepts_image_content_type_with_params(
+    client: TestClient,
+) -> None:
+    png_bytes = _sample_png_bytes((205, 165, 135))
+    post_res = client.post(
+        "/api/v1/avatars/reconstruct",
+        data={
+            "height": "168",
+            "chest": "88",
+            "waist": "68",
+            "hip": "94",
+            "shoulderWidth": "40",
+        },
+        files={"file": ("portrait.png", png_bytes, "image/png; charset=binary")},
+    )
+    assert post_res.status_code == 202
+    job_id = post_res.json()["jobId"]
+
+    poll_res = client.get(f"/api/v1/avatars/jobs/{job_id}")
+    assert poll_res.status_code == 200
+    assert poll_res.json()["status"] == "completed"
+
+
+def test_reconstruct_rejects_oversized_file_with_413(client: TestClient) -> None:
+    oversized = b"x" * (client.app.state.settings.max_upload_size_bytes + 1)
+    post_res = client.post(
+        "/api/v1/avatars/reconstruct",
+        data={
+            "height": "168",
+            "chest": "88",
+            "waist": "68",
+            "hip": "94",
+            "shoulderWidth": "40",
+        },
+        files={"file": ("big.png", oversized, "image/png")},
+    )
+    assert post_res.status_code == 413
