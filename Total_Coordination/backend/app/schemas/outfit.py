@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from app.schemas.avatar import HexColor
 from app.schemas.catalog import AccessorySlot
@@ -24,6 +24,13 @@ class PartCustomization(BaseModel):
     roughness: UnitFloat
     metalness: UnitFloat | None = None
 
+    @model_serializer(mode="wrap")
+    def _omit_none_metalness(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("metalness") is None:
+            data.pop("metalness", None)
+        return data
+
 
 class AccessoryCustomization(BaseModel):
     """악세서리 슬롯별 커스터마이징 상태."""
@@ -35,6 +42,13 @@ class AccessoryCustomization(BaseModel):
     color_hex: HexColor = Field(alias="colorHex")
     roughness: UnitFloat | None = None
     metalness: UnitFloat
+
+    @model_serializer(mode="wrap")
+    def _omit_none_roughness(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("roughness") is None:
+            data.pop("roughness", None)
+        return data
 
 
 class MakeupLayer(BaseModel):

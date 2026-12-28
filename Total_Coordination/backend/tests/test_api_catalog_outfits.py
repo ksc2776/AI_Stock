@@ -113,3 +113,28 @@ def test_outfits_crud_lifecycle(client: TestClient) -> None:
     list_after = client.get("/api/v1/outfits", params={"userId": user_id})
     assert list_after.status_code == 200
     assert list_after.json() == []
+
+
+def test_outfits_omits_none_optional_pbr_fields_and_preserves_null_parts(
+    client: TestClient,
+) -> None:
+    payload = _sample_outfit_state("옵셔널 필드 테스트")
+    parts = payload["parts"]
+    assert isinstance(parts, dict)
+    parts["hair"] = None
+    accessories = parts["accessories"]
+    assert isinstance(accessories, list)
+    accessories[0].pop("roughness", None)
+
+    create_res = client.post(
+        "/api/v1/outfits",
+        json={"name": "옵셔널 필드 테스트", "stateJson": payload},
+    )
+    assert create_res.status_code == 201
+    response_parts = create_res.json()["stateJson"]["parts"]
+
+    assert "hair" in response_parts and response_parts["hair"] is None
+    assert "metalness" not in response_parts["bottom"]
+    assert "metalness" not in response_parts["shoes"]
+    assert "roughness" not in response_parts["accessories"][0]
+

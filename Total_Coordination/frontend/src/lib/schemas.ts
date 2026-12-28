@@ -98,12 +98,17 @@ export const catalogCategorySchema = z.enum(['hair', 'top', 'bottom', 'shoes', '
 
 export const accessorySlotSchema = z.enum(['earring', 'necklace', 'glasses', 'hat', 'bag']);
 
+const optionalUnitIntervalSchema = z.preprocess(
+  (value) => (value === null ? undefined : value),
+  unitIntervalSchema.optional(),
+);
+
 export const partCustomizationSchema = z
   .object({
     itemId: z.string().trim().min(1, '파츠 ID가 비어 있습니다.'),
     colorHex: hexColorSchema,
     roughness: unitIntervalSchema,
-    metalness: unitIntervalSchema.optional(),
+    metalness: optionalUnitIntervalSchema,
   })
   .strict();
 
@@ -112,7 +117,7 @@ export const accessoryCustomizationSchema = z
     slot: accessorySlotSchema,
     itemId: z.string().trim().min(1, '악세서리 ID가 비어 있습니다.'),
     colorHex: hexColorSchema,
-    roughness: unitIntervalSchema.optional(),
+    roughness: optionalUnitIntervalSchema,
     metalness: unitIntervalSchema,
   })
   .strict();

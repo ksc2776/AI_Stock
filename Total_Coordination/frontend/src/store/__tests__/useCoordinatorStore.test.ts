@@ -21,6 +21,7 @@ import {
   measurementsToBetas,
   morphWeightsSchema,
   outfitStateSchema,
+  savedOutfitRecordSchema,
   smplxBetasSchema,
 } from '../../lib/schemas';
 import { useCoordinatorStore } from '../useCoordinatorStore';
@@ -142,6 +143,92 @@ describe('canonical measurement -> betas -> morphWeights mapping & Zod validatio
         outfitName: '   ',
       }).success,
     ).toBe(false);
+  });
+
+  it('normalizes null optional PBR fields in savedOutfitRecordSchema while rejecting invalid numbers', () => {
+    const baseRecord = {
+      id: 'c3418055-f862-42a7-81b6-b093ec901a3a',
+      userId: null,
+      avatarJobId: null,
+      name: '검증 테스트 룩',
+      createdAt: '2026-12-28T10:42:00+00:00',
+      updatedAt: '2026-12-28T10:42:00+00:00',
+      stateJson: {
+        ...DEFAULT_OUTFIT_STATE,
+        outfitName: '검증 테스트 룩',
+        parts: {
+          ...DEFAULT_OUTFIT_STATE.parts,
+          bottom: {
+            itemId: 'bottom_slacks_01',
+            colorHex: '#374151',
+            roughness: 0.8,
+            metalness: null,
+          },
+          shoes: {
+            itemId: 'shoes_loafer_01',
+            colorHex: '#111827',
+            roughness: 0.35,
+            metalness: null,
+          },
+          accessories: [
+            {
+              slot: 'earring' as const,
+              itemId: 'acc_stud_01',
+              colorHex: '#D4AF37',
+              roughness: null,
+              metalness: 0.9,
+            },
+          ],
+        },
+      },
+    };
+
+    const parsedNull = savedOutfitRecordSchema.parse(baseRecord);
+    expect(parsedNull.stateJson.parts.bottom?.metalness).toBeUndefined();
+    expect(parsedNull.stateJson.parts.shoes?.metalness).toBeUndefined();
+    expect(parsedNull.stateJson.parts.accessories[0]?.roughness).toBeUndefined();
+
+    const omittedRecord = {
+      ...baseRecord,
+      stateJson: {
+        ...DEFAULT_OUTFIT_STATE,
+        outfitName: '검증 테스트 룩',
+        parts: {
+          ...DEFAULT_OUTFIT_STATE.parts,
+          bottom: {
+            itemId: 'bottom_slacks_01',
+            colorHex: '#374151',
+            roughness: 0.8,
+          },
+          accessories: [
+            {
+              slot: 'earring' as const,
+              itemId: 'acc_stud_01',
+              colorHex: '#D4AF37',
+              metalness: 0.9,
+            },
+          ],
+        },
+      },
+    };
+    expect(savedOutfitRecordSchema.safeParse(omittedRecord).success).toBe(true);
+
+    const invalidNumberRecord = {
+      ...baseRecord,
+      stateJson: {
+        ...baseRecord.stateJson,
+        parts: {
+          ...baseRecord.stateJson.parts,
+          bottom: {
+            itemId: 'bottom_slacks_01',
+            colorHex: '#374151',
+            roughness: 0.8,
+            metalness: 1.5,
+          },
+        },
+      },
+    };
+    expect(savedOutfitRecordSchema.safeParse(invalidNumberRecord).success).toBe(false);
   });
 });
 
