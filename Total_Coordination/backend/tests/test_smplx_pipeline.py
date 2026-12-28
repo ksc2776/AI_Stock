@@ -1,4 +1,4 @@
-"""SMPL-X 복원 파이프라인 단위 테스트."""
+"""SMPL-X 복원 파이프라인 단위 테스트 (PyTorch 실추론 및 폴백 검증 포함)."""
 
 from __future__ import annotations
 
@@ -7,16 +7,24 @@ import math
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
+from jsonschema import Draft202012Validator, FormatChecker
 from PIL import Image
 
-from app.schemas.avatar import BodyMeasurementsCm
+from app.schemas.avatar import BodyMeasurementsCm, InferenceMode
+from app.services import smplx_pipeline
 from app.services.smplx_pipeline import (
     DEFAULT_SKIN_TONE_HEX,
     betas_to_morph_weights,
+    clear_model_cache,
     detect_inference_mode,
     estimate_skin_tone_hex,
+    fit_smplx_betas_torch,
+    get_inference_runtime_info,
+    load_smplx_model_asset,
     measurements_to_betas,
     reconstruct_avatar,
 )
@@ -27,6 +35,61 @@ def _make_solid_image_bytes(rgb: tuple[int, int, int], fmt: str = "PNG") -> byte
     buf = io.BytesIO()
     img.save(buf, format=fmt)
     return buf.getvalue()
+
+
+def _create_synthetic_smplx_npz(target_path: Path) -> Path:
+    rings = 32
+    segs = 24
+    y_norm = np.linspace(0.0, 1.0, rings, dtype=np.float32)
+    theta = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False, dtype=np.float32)
+
+    height_ref = 1.68
+    rx = np.full(rings, 0.14, dtype=np.float32)
+    rz = np.full(rings, 0.10, dtype=np.float32)
+
+    for idx, yn in enumerate(y_norm):
+        if 0.45 <= yn <= 0.56:
+            rx[idx], rz[idx] = 0.17, 0.125
+        elif 0.56 < yn <= 0.66:
+            rx[idx], rz[idx] = 0.125, 0.09
+        elif 0.66 < yn <= 0.77:
+            rx[idx], rz[idx] = 0.16, 0.115
+        elif 0.77 < yn <= 0.87:
+            rx[idx], rz[idx] = 0.20, 0.10
+
+    verts = np.zeros((rings * segs, 3), dtype=np.float32)
+    y_weights = np.zeros((rings * segs,), dtype=np.float32)
+    for r_idx, yn in enumerate(y_norm):
+        for s_idx, ang in enumerate(theta):
+            v_idx = r_idx * segs + s_idx
+            verts[v_idx, 0] = rx[r_idx] * np.cos(ang)
+            verts[v_idx, 1] = yn * height_ref
+            verts[v_idx, 2] = rz[r_idx] * np.sin(ang)
+            y_weights[v_idx] = yn
+
+    shapedirs = np.zeros((verts.shape[0], 3, 10), dtype=np.float32)
+    shapedirs[:, 1, 0] = y_weights * 0.15
+    chest_w = np.exp(-0.5 * ((y_weights - 0.73) / 0.045) ** 2)
+    shapedirs[:, 0, 1] = verts[:, 0] * chest_w * 0.14
+    shapedirs[:, 2, 1] = verts[:, 2] * chest_w * 0.14
+    waist_w = np.exp(-0.5 * ((y_weights - 0.61) / 0.04) ** 2)
+    shapedirs[:, 0, 2] = verts[:, 0] * waist_w * 0.18
+    shapedirs[:, 2, 2] = verts[:, 2] * waist_w * 0.18
+    hip_w = np.exp(-0.5 * ((y_weights - 0.505) / 0.045) ** 2)
+    shapedirs[:, 0, 3] = verts[:, 0] * hip_w * 0.13
+    shapedirs[:, 2, 3] = verts[:, 2] * hip_w * 0.13
+    shoulder_w = np.exp(-0.5 * ((y_weights - 0.82) / 0.04) ** 2)
+    shapedirs[:, 0, 4] = np.sign(verts[:, 0]) * shoulder_w * 0.025
+
+    j_regressor = np.zeros((18, verts.shape[0]), dtype=np.float32)
+    shoulder_band = (y_weights >= 0.79) & (y_weights <= 0.85)
+    left_mask = shoulder_band & (verts[:, 0] > 0.15)
+    right_mask = shoulder_band & (verts[:, 0] < -0.15)
+    j_regressor[16, left_mask] = 1.0 / max(1, int(left_mask.sum()))
+    j_regressor[17, right_mask] = 1.0 / max(1, int(right_mask.sum()))
+
+    np.savez(target_path, v_template=verts, shapedirs=shapedirs, J_regressor=j_regressor)
+    return target_path
 
 
 def test_canonical_reference_measurements_produce_zero_betas_and_half_morphs() -> None:
@@ -136,3 +199,127 @@ def test_reconstruct_avatar_is_deterministic_for_same_inputs() -> None:
     assert p1.morph_weights == p2.morph_weights
     assert p1.skin_tone_hex == p2.skin_tone_hex == "#D2AA8C"
     assert p1.inference_mode == "mock"
+
+
+def test_load_smplx_model_asset_validates_and_rejects_corrupt(tmp_path: Path) -> None:
+    clear_model_cache()
+    good_path = _create_synthetic_smplx_npz(tmp_path / "SMPLX_NEUTRAL.npz")
+    asset = load_smplx_model_asset(good_path)
+    assert asset.model_name == "SMPLX_NEUTRAL.npz"
+    assert asset.vertex_count == 32 * 24
+    assert asset.beta_count == 10
+    assert asset.j_regressor is not None
+
+    bad_keys = tmp_path / "BAD_KEYS.npz"
+    np.savez(bad_keys, v_template=np.zeros((64, 3), dtype=np.float32))
+    with pytest.raises(ValueError, match="필수 키"):
+        load_smplx_model_asset(bad_keys)
+
+    corrupt = tmp_path / "CORRUPT.npz"
+    corrupt.write_bytes(b"not-a-valid-npz-archive")
+    with pytest.raises(ValueError, match="로딩"):
+        load_smplx_model_asset(corrupt)
+
+    clear_model_cache()
+
+
+def test_pytorch_cpu_smplx_fit_converges_and_matches_schema(
+    tmp_path: Path,
+    avatar_schema: dict[str, Any],
+) -> None:
+    torch = pytest.importorskip("torch")
+    assert torch is not None
+    clear_model_cache()
+
+    npz_path = _create_synthetic_smplx_npz(tmp_path / "SMPLX_NEUTRAL.npz")
+    measurements = BodyMeasurementsCm(
+        height=175.0,
+        chest=92.0,
+        waist=72.0,
+        hip=98.0,
+        shoulderWidth=42.5,
+    )
+
+    fit_result = fit_smplx_betas_torch(measurements, npz_path, device="cpu", steps=100)
+    assert fit_result.device == "cpu"
+    assert len(fit_result.betas) == 10
+    assert all(-3.0 <= b <= 3.0 for b in fit_result.betas)
+    assert fit_result.mae_cm < 2.5
+
+    p1 = reconstruct_avatar(measurements, configured_mode="cpu", model_dir=str(tmp_path))
+    p2 = reconstruct_avatar(measurements, configured_mode="cpu", model_dir=str(tmp_path))
+    assert p1.inference_mode == "cpu"
+    assert p1.smplx_betas == p2.smplx_betas
+    assert p1.morph_weights == p2.morph_weights
+
+    validator = Draft202012Validator(avatar_schema, format_checker=FormatChecker())
+    validator.validate(p1.model_dump(mode="json", by_alias=True))
+    clear_model_cache()
+
+
+def test_reconstruct_avatar_cuda_oom_falls_back_to_cpu_and_corrupt_falls_back_to_mock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_model_cache()
+    good_dir = tmp_path / "good_models"
+    good_dir.mkdir()
+    _create_synthetic_smplx_npz(good_dir / "SMPLX_NEUTRAL.npz")
+    measurements = BodyMeasurementsCm(
+        height=172.0,
+        chest=90.0,
+        waist=70.0,
+        hip=95.0,
+        shoulderWidth=41.0,
+    )
+
+    monkeypatch.setattr(smplx_pipeline, "detect_inference_mode", lambda **_: "cuda")
+    real_fit = smplx_pipeline.fit_smplx_betas_torch
+    calls: list[str] = []
+
+    def _mock_cuda_oom(
+        meas: BodyMeasurementsCm,
+        model_path: str | Path,
+        *,
+        device: InferenceMode = "cpu",
+        steps: int = 80,
+        lr: float = 0.05,
+        prior_weight: float = 0.01,
+    ) -> smplx_pipeline.SMPLXFitResult:
+        calls.append(device)
+        if device == "cuda":
+            raise RuntimeError("CUDA out of memory")
+        return real_fit(
+            meas,
+            model_path,
+            device=device,
+            steps=steps,
+            lr=lr,
+            prior_weight=prior_weight,
+        )
+
+    monkeypatch.setattr(smplx_pipeline, "fit_smplx_betas_torch", _mock_cuda_oom)
+
+    profile = reconstruct_avatar(measurements, configured_mode="auto", model_dir=str(good_dir))
+    assert calls == ["cuda", "cpu"]
+    assert profile.inference_mode == "cpu"
+
+    # 손상된 .npz는 예외 없이 mock 모드로 안전 폴백
+    monkeypatch.undo()
+    corrupt_dir = tmp_path / "corrupt_models"
+    corrupt_dir.mkdir()
+    (corrupt_dir / "SMPLX_NEUTRAL.npz").write_bytes(b"corrupted-bytes")
+    clear_model_cache()
+
+    fallback_profile = reconstruct_avatar(
+        measurements,
+        configured_mode="cpu",
+        model_dir=str(corrupt_dir),
+    )
+    assert fallback_profile.inference_mode == "mock"
+    assert fallback_profile.smplx_betas == measurements_to_betas(measurements)
+
+    info = get_inference_runtime_info(configured_mode="auto", model_dir=str(good_dir))
+    assert info.weights_ready is True
+    assert info.model_files_found == ["SMPLX_NEUTRAL.npz"]
+    clear_model_cache()

@@ -99,3 +99,19 @@ class AvatarJobResponse(BaseModel):
     error_message: str | None = Field(default=None, alias="errorMessage")
     created_at: datetime | None = Field(default=None, alias="createdAt")
     updated_at: datetime | None = Field(default=None, alias="updatedAt")
+
+
+class InferenceRuntimeResponse(BaseModel):
+    """추론 엔진 런타임 상태 진단 응답 스키마 (호스트 절대 경로 제외)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    configured_mode: str = Field(alias="configuredMode")
+    effective_mode: InferenceMode = Field(alias="effectiveMode")
+    torch_installed: bool = Field(alias="torchInstalled")
+    cuda_available: bool = Field(alias="cudaAvailable")
+    cuda_device_name: str | None = Field(default=None, alias="cudaDeviceName")
+    model_dir_configured: bool = Field(alias="modelDirConfigured")
+    weights_ready: bool = Field(alias="weightsReady")
+    model_files_found: list[str] = Field(default_factory=list, alias="modelFilesFound")
+    fallback_reason: str | None = Field(default=None, alias="fallbackReason")

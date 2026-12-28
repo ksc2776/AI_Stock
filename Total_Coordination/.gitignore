@@ -33,6 +33,14 @@ eggs/
 *.pem
 *.key
 
+# ML / SMPL-X Model Weights (never commit proprietary weights)
+backend/models/**/*.npz
+backend/models/**/*.pkl
+backend/models/**/*.pt
+backend/models/**/*.pth
+backend/models/**/*.safetensors
+backend/models/**/*.bin
+
 # OS / Editor
 .DS_Store
 Thumbs.db

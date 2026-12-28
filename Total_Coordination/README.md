@@ -46,7 +46,23 @@ npm run dev
 
 ```powershell
 python scripts/generate_dummy_assets.py --verify
+.\backend\.venv\Scripts\python.exe scripts/verify_smplx_weights.py --synthetic
 $env:INFERENCE_MODE='mock'; .\backend\.venv\Scripts\pytest.exe backend/tests -v
-.\backend\.venv\Scripts\ruff.exe check backend
+.\backend\.venv\Scripts\ruff.exe check backend scripts/verify_smplx_weights.py
 Set-Location frontend; npm run typecheck; npm run lint; npm run test -- --run; npm run build
 ```
+
+## 실제 SMPL-X 가중치 및 CUDA/CPU 추론 설정
+
+기본 CI 및 프로토타입 환경은 `INFERENCE_MODE=mock`으로 즉시 동작합니다. 실제 PyTorch 기반 SMPL-X 미분 가능 형상 피팅을 활성화하려면 아래 순서를 따르세요.
+
+1. **PyTorch 설치** (`backend/requirements-ml.txt` 참고):
+   - CPU 전용: `uv pip install --python backend/.venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cpu torch>=2.4.0`
+   - NVIDIA CUDA 12.4: `uv pip install --python backend/.venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cu124 torch>=2.4.0`
+2. **SMPL-X 공식 모델 가중치 배치:**
+   - [SMPL-X 공식 사이트](https://smpl-x.is.tue.mpg.de/)에서 비상업 연구용 라이선스 동의 후 `SMPLX_NEUTRAL.npz` 다운로드
+   - `backend/models/smplx/SMPLX_NEUTRAL.npz` 경로에 배치 (`.gitignore`로 커밋 차단됨)
+3. **환경변수 및 진단:**
+   - `.env`에 `INFERENCE_MODE=auto`, `SMPLX_MODEL_DIR=./models/smplx` 설정
+   - 가중치/추론 검증: `.\backend\.venv\Scripts\python.exe scripts/verify_smplx_weights.py`
+   - 런타임 상태 확인 API: `GET /api/v1/avatars/runtime` (CUDA 오류/OOM 시 CPU 자동 폴백, 가중치 부재/손상 시 `mock` 안전 폴백)

@@ -134,3 +134,25 @@ def test_reconstruct_rejects_unsupported_file_type(client: TestClient) -> None:
 def test_get_unknown_job_returns_404(client: TestClient) -> None:
     response = client.get(f"/api/v1/avatars/jobs/{uuid4()}")
     assert response.status_code == 404
+
+
+def test_get_inference_runtime_endpoint(client: TestClient) -> None:
+    response = client.get("/api/v1/avatars/runtime")
+    assert response.status_code == 200
+    body = response.json()
+    expected_keys = {
+        "configuredMode",
+        "effectiveMode",
+        "torchInstalled",
+        "cudaAvailable",
+        "cudaDeviceName",
+        "modelDirConfigured",
+        "weightsReady",
+        "modelFilesFound",
+        "fallbackReason",
+    }
+    assert set(body.keys()) == expected_keys
+    assert body["effectiveMode"] == "mock"
+    # 호스트 절대 경로가 응답에 노출되지 않아야 함
+    serialized = json.dumps(body, ensure_ascii=False)
+    assert "C:\\" not in serialized and "C:/" not in serialized

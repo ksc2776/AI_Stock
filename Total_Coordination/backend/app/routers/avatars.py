@@ -24,8 +24,10 @@ from app.schemas.avatar import (
     AvatarJobResponse,
     AvatarReconstructRequest,
     BodyMeasurementsCm,
+    InferenceRuntimeResponse,
 )
 from app.services.job_queue import JobQueue
+from app.services.smplx_pipeline import get_inference_runtime_info
 
 router = APIRouter(prefix="/avatars", tags=["avatars"])
 
@@ -226,6 +228,32 @@ async def reconstruct_avatar_endpoint(
         user_id=user_id,
     )
     return job
+
+
+@router.get(
+    "/runtime",
+    response_model=InferenceRuntimeResponse,
+    response_model_by_alias=True,
+)
+async def get_inference_runtime_endpoint(
+    settings: Settings = Depends(get_app_settings),
+) -> InferenceRuntimeResponse:
+    """PyTorch, CUDA, SMPL-X 가중치 준비 상태 및 추론 모드를 진단한다."""
+    info = get_inference_runtime_info(
+        configured_mode=settings.inference_mode,
+        model_dir=settings.smplx_model_dir,
+    )
+    return InferenceRuntimeResponse(
+        configuredMode=info.configured_mode,
+        effectiveMode=info.effective_mode,
+        torchInstalled=info.torch_installed,
+        cudaAvailable=info.cuda_available,
+        cudaDeviceName=info.cuda_device_name,
+        modelDirConfigured=info.model_dir_configured,
+        weightsReady=info.weights_ready,
+        modelFilesFound=info.model_files_found,
+        fallbackReason=info.fallback_reason,
+    )
 
 
 @router.get(

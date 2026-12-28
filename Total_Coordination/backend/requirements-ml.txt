@@ -1,0 +1,13 @@
+# 선택적 ML 실추론 의존성 (PyTorch SMPL-X CUDA/CPU 피팅 엔진)
+# CI 및 INFERENCE_MODE=mock 환경에서는 기본 requirements.txt만 설치하면 됩니다.
+#
+# 1) CPU 전용 설치 (권장 기본 / 로컬 검증용):
+#    uv pip install --python backend/.venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cpu torch>=2.4.0
+#
+# 2) NVIDIA GPU (CUDA 12.4) 설치:
+#    uv pip install --python backend/.venv/Scripts/python.exe --index-url https://download.pytorch.org/whl/cu124 torch>=2.4.0
+#
+# 3) SMPL-X 공식 모델 가중치(SMPLX_NEUTRAL.npz)는 https://smpl-x.is.tue.mpg.de/ 에서
+#    비상업 연구용 라이선스 동의 후 내려받아 backend/models/smplx/ 에 배치하세요.
+
+torch>=2.4.0
