@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="라운드 메탈 아이웨어">
+  <defs>
+    <radialGradient id="bg_acc_glasses_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_acc_glasses_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_acc_glasses_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#333333" fill-opacity="0.06"/>
+  <g filter="url(#sh_acc_glasses_01)">
+    <circle cx="88" cy="128" r="34" fill="#E0F2FE" fill-opacity="0.35" stroke="#333333" stroke-width="6"/><circle cx="168" cy="128" r="34" fill="#E0F2FE" fill-opacity="0.35" stroke="#333333" stroke-width="6"/><path d="M122 124 Q128 114 134 124" fill="none" stroke="#333333" stroke-width="6" stroke-linecap="round"/><path d="M54 122 L38 114 M202 122 L218 114" fill="none" stroke="#333333" stroke-width="5" stroke-linecap="round"/><path d="M74 114 A18 18 0 0 1 92 108 M154 114 A18 18 0 0 1 172 108" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

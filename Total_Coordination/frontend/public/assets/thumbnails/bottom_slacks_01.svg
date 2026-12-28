@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="와이드 슬랙스">
+  <defs>
+    <radialGradient id="bg_bottom_slacks_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_bottom_slacks_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_bottom_slacks_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#374151" fill-opacity="0.06"/>
+  <g filter="url(#sh_bottom_slacks_01)">
+    <path d="M84 48 L172 48 L186 208 L136 208 L128 106 L120 208 L70 208 Z" fill="#374151"/><rect x="84" y="48" width="88" height="16" rx="3" fill="#4B5563"/><path d="M106 72 L96 198 M150 72 L160 198" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="클래식 페니 로퍼">
+  <defs>
+    <radialGradient id="bg_shoes_loafer_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_shoes_loafer_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_shoes_loafer_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#111827" fill-opacity="0.06"/>
+  <g filter="url(#sh_shoes_loafer_01)">
+    <path d="M46 164 L46 176 L208 176 C214 176 218 164 210 156 L160 132 L124 106 L94 114 L74 134 C56 140 46 150 46 164 Z" fill="#111827"/><rect x="46" y="166" width="52" height="14" rx="2" fill="#030712"/><rect x="112" y="122" width="44" height="12" rx="6" transform="rotate(24 134 128)" fill="#374151"/><path d="M160 144 C178 150 196 156 204 162" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

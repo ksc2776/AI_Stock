@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="슬림 펜던트 네크리스">
+  <defs>
+    <radialGradient id="bg_acc_necklace_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_acc_necklace_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_acc_necklace_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#D4AF37" fill-opacity="0.06"/>
+  <g filter="url(#sh_acc_necklace_01)">
+    <path d="M68 74 C68 122 94 166 128 166 C162 166 188 122 188 74" fill="none" stroke="#D4AF37" stroke-width="5" stroke-linecap="round"/><circle cx="128" cy="166" r="5" fill="#D4AF37"/><ellipse cx="128" cy="190" rx="14" ry="20" fill="#D4AF37" stroke="#B38F22" stroke-width="2.5"/><ellipse cx="124" cy="183" rx="4" ry="7" fill="#FFFFFF" fill-opacity="0.55"/>
+  </g>
+</svg>

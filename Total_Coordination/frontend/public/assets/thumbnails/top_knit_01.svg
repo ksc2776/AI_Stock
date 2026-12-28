@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="크루넥 니트 탑">
+  <defs>
+    <radialGradient id="bg_top_knit_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_top_knit_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_top_knit_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#D6C7B2" fill-opacity="0.06"/>
+  <g filter="url(#sh_top_knit_01)">
+    <path d="M92 60 Q128 78 164 60 L204 90 L192 188 L166 184 L164 114 L164 196 L92 196 L92 114 L90 184 L64 188 L52 90 Z" fill="#D6C7B2" stroke="#B8A994" stroke-width="2"/><path d="M96 62 Q128 84 160 62" fill="none" stroke="#A69680" stroke-width="8" stroke-linecap="round"/><rect x="92" y="182" width="72" height="14" rx="4" fill="#C4B39B"/><path d="M106 96 L106 174 M128 92 L128 174 M150 96 L150 174" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,279 @@
+import * as THREE from 'three';
+
+export interface PartMaterialOptions {
+  colorHex: string;
+  roughness?: number;
+  metalness?: number;
+}
+
+export interface DisposeObject3DOptions {
+  /** true로 설정하면 userData.externalTexture === true 인 텍스처도 해제한다 (기본값: false) */
+  disposeExternalTextures?: boolean;
+}
+
+const FACE_MESH_PATTERN = /(^face_mesh$|face|head)/i;
+const NON_SKIN_MESH_PATTERN = /(^eyes_mesh$|eye|pupil|iris|cornea|teeth)/i;
+const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+
+/**
+ * 최초 1회 클론된 머티리얼을 추적해 공유 원본 오염 및 중복 클론을 방지한다.
+ */
+const clonedMaterials = new WeakSet<THREE.Material>();
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.min(1, Math.max(0, value));
+}
+
+function isValidHexColor(colorHex: string): boolean {
+  return HEX_COLOR_PATTERN.test(colorHex);
+}
+
+/**
+ * 노드가 얼굴/헤드 메이크업 대상 메시인지 판별한다.
+ */
+export function isFaceMesh(object: THREE.Object3D): boolean {
+  return FACE_MESH_PATTERN.test(object.name);
+}
+
+/**
+ * 공유 원본 머티리얼을 오염시키지 않도록 최초 1회만 clone하여 반환한다.
+ */
+export function ensureClonedMaterial<T extends THREE.Material>(material: T): T {
+  if (clonedMaterials.has(material)) {
+    return material;
+  }
+  const cloned = material.clone() as T;
+  clonedMaterials.add(cloned);
+  return cloned;
+}
+
+function mapMeshMaterials(
+  mesh: THREE.Mesh,
+  updater: (material: THREE.Material) => THREE.Material,
+): void {
+  if (Array.isArray(mesh.material)) {
+    let changed = false;
+    const nextMaterials = mesh.material.map((mat) => {
+      const updated = updater(mat);
+      if (updated !== mat) {
+        changed = true;
+      }
+      return updated;
+    });
+    if (changed) {
+      mesh.material = nextMaterials;
+    }
+    return;
+  }
+
+  if (mesh.material) {
+    const updated = updater(mesh.material);
+    if (updated !== mesh.material) {
+      mesh.material = updated;
+    }
+  }
+}
+
+function isStandardOrPhysicalMaterial(
+  material: THREE.Material,
+): material is THREE.MeshStandardMaterial {
+  return (
+    material instanceof THREE.MeshStandardMaterial ||
+    material instanceof THREE.MeshPhysicalMaterial
+  );
+}
+
+/**
+ * 파츠 Object3D 트리의 모든 Mesh 머티리얼에 컬러·러프니스·메탈릭을 실시간 적용한다.
+ * 공유 원본 보호를 위해 최초 1회 클론된 MeshStandardMaterial/MeshPhysicalMaterial에 반영한다.
+ */
+export function applyPartMaterial(
+  root: THREE.Object3D,
+  options: PartMaterialOptions,
+): void {
+  const validHex = isValidHexColor(options.colorHex) ? options.colorHex : null;
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) {
+      return;
+    }
+
+    mapMeshMaterials(node, (rawMaterial) => {
+      if (!isStandardOrPhysicalMaterial(rawMaterial)) {
+        if (rawMaterial instanceof THREE.MeshBasicMaterial && validHex) {
+          const clonedBasic = ensureClonedMaterial(rawMaterial);
+          clonedBasic.color.set(validHex);
+          return clonedBasic;
+        }
+        return rawMaterial;
+      }
+
+      const material = ensureClonedMaterial(rawMaterial);
+      if (validHex) {
+        material.color.set(validHex);
+      }
+      if (typeof options.roughness === 'number') {
+        material.roughness = clamp01(options.roughness);
+      }
+      if (typeof options.metalness === 'number') {
+        material.metalness = clamp01(options.metalness);
+      }
+      return material;
+    });
+  });
+}
+
+/**
+ * 아바타 베이스 트리의 피부 톤을 적용한다.
+ * `excludeFaceMesh`가 true이면 메이크업 CanvasTexture가 바인딩되는 얼굴 메시는 제외한다.
+ */
+export function applySkinTone(
+  root: THREE.Object3D,
+  skinToneHex: string,
+  excludeFaceMesh = false,
+): void {
+  if (!isValidHexColor(skinToneHex)) {
+    return;
+  }
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) {
+      return;
+    }
+    if (NON_SKIN_MESH_PATTERN.test(node.name)) {
+      return;
+    }
+    if (excludeFaceMesh && isFaceMesh(node)) {
+      return;
+    }
+
+    mapMeshMaterials(node, (rawMaterial) => {
+      if (isStandardOrPhysicalMaterial(rawMaterial)) {
+        const material = ensureClonedMaterial(rawMaterial);
+        material.color.set(skinToneHex);
+        return material;
+      }
+      if (rawMaterial instanceof THREE.MeshBasicMaterial) {
+        const material = ensureClonedMaterial(rawMaterial);
+        material.color.set(skinToneHex);
+        return material;
+      }
+      return rawMaterial;
+    });
+  });
+}
+
+function collectMaterialTextures(material: THREE.Material): THREE.Texture[] {
+  const textures: THREE.Texture[] = [];
+
+  const pushIfTexture = (candidate: unknown): void => {
+    if (candidate instanceof THREE.Texture) {
+      textures.push(candidate);
+    }
+  };
+
+  if (isStandardOrPhysicalMaterial(material)) {
+    pushIfTexture(material.map);
+    pushIfTexture(material.normalMap);
+    pushIfTexture(material.roughnessMap);
+    pushIfTexture(material.metalnessMap);
+    pushIfTexture(material.emissiveMap);
+    pushIfTexture(material.aoMap);
+    pushIfTexture(material.alphaMap);
+    pushIfTexture(material.bumpMap);
+    pushIfTexture(material.displacementMap);
+    pushIfTexture(material.lightMap);
+    pushIfTexture(material.envMap);
+  }
+
+  if (material instanceof THREE.MeshPhysicalMaterial) {
+    pushIfTexture(material.clearcoatMap);
+    pushIfTexture(material.clearcoatNormalMap);
+    pushIfTexture(material.clearcoatRoughnessMap);
+    pushIfTexture(material.sheenColorMap);
+    pushIfTexture(material.sheenRoughnessMap);
+    pushIfTexture(material.specularColorMap);
+    pushIfTexture(material.specularIntensityMap);
+    pushIfTexture(material.transmissionMap);
+    pushIfTexture(material.thicknessMap);
+  }
+
+  // 그 외 머티리얼 타입(MeshBasicMaterial 등)의 텍스처 슬롯도 누락 없이 수집
+  for (const value of Object.values(material)) {
+    pushIfTexture(value);
+  }
+
+  return textures;
+}
+
+function isExternalTexture(texture: THREE.Texture): boolean {
+  const userData: Record<string, unknown> | undefined = texture.userData;
+  return Boolean(userData && userData.externalTexture === true);
+}
+
+/**
+ * Object3D 트리 내 모든 Mesh/Line/Points의 BufferGeometry, Material(배열 포함),
+ * 그리고 모든 텍스처 슬롯(map, normalMap, roughnessMap, metalnessMap, emissiveMap, aoMap, alphaMap 등)을
+ * 중복 없이 추적하여 안전하게 `.dispose()` 호출한다.
+ * 외부 소유 텍스처(`texture.userData.externalTexture === true`)는 기본적으로 보호한다.
+ */
+export function disposeObject3D(
+  root: THREE.Object3D,
+  options: DisposeObject3DOptions = {},
+): void {
+  const disposeExternalTextures = options.disposeExternalTextures === true;
+  const disposedGeometries = new Set<THREE.BufferGeometry>();
+  const disposedMaterials = new Set<THREE.Material>();
+  const disposedTextures = new Set<THREE.Texture>();
+
+  const disposeMaterial = (material: THREE.Material | null | undefined): void => {
+    if (!material || disposedMaterials.has(material)) {
+      return;
+    }
+    disposedMaterials.add(material);
+
+    const textures = collectMaterialTextures(material);
+    for (const texture of textures) {
+      if (disposedTextures.has(texture)) {
+        continue;
+      }
+      if (!disposeExternalTextures && isExternalTexture(texture)) {
+        continue;
+      }
+      disposedTextures.add(texture);
+      texture.dispose();
+    }
+
+    material.dispose();
+  };
+
+  root.traverse((node) => {
+    if (
+      node instanceof THREE.Mesh ||
+      node instanceof THREE.Line ||
+      node instanceof THREE.Points
+    ) {
+      const geometry = node.geometry;
+      if (geometry instanceof THREE.BufferGeometry && !disposedGeometries.has(geometry)) {
+        disposedGeometries.add(geometry);
+        geometry.dispose();
+      }
+
+      if (Array.isArray(node.material)) {
+        for (const mat of node.material) {
+          disposeMaterial(mat);
+        }
+      } else {
+        disposeMaterial(node.material);
+      }
+      return;
+    }
+
+    if (node instanceof THREE.Sprite) {
+      disposeMaterial(node.material);
+    }
+  });
+}

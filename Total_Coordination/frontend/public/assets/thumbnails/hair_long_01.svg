@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="롱 웨이브 헤어">
+  <defs>
+    <radialGradient id="bg_hair_long_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_hair_long_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_hair_long_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#3B2820" fill-opacity="0.06"/>
+  <g filter="url(#sh_hair_long_01)">
+    <path d="M80 112 C76 66 100 46 128 46 C156 46 180 66 176 112 C186 146 196 176 182 214 L154 214 C162 186 158 158 154 134 L102 134 C98 158 94 186 102 214 L74 214 C60 176 70 146 80 112 Z" fill="#3B2820"/><circle cx="128" cy="116" r="33" fill="#F2D7C4" stroke="#E2BFA7" stroke-width="2"/><path d="M90 106 C92 78 108 66 128 66 C148 66 164 78 166 106 C152 94 138 92 128 94 C118 92 104 94 90 106 Z" fill="#3B2820"/><path d="M84 152 Q74 174 86 196 M172 152 Q182 174 170 196" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

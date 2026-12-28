@@ -1,0 +1,101 @@
+"""아바타 신체 치수, SMPL-X betas, MorphTarget, 복원 Job Pydantic 스키마."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+HEX_COLOR_PATTERN = r"^#[0-9A-Fa-f]{6}$"
+HexColor = Annotated[str, Field(pattern=HEX_COLOR_PATTERN)]
+BetaValue = Annotated[float, Field(ge=-3.0, le=3.0, allow_inf_nan=False)]
+MorphWeightValue = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
+
+InferenceMode = Literal["cuda", "cpu", "mock"]
+AvatarJobStatus = Literal["queued", "processing", "completed", "failed"]
+
+
+class BodyMeasurementsCm(BaseModel):
+    """신체 치수(cm) — shared/contracts/avatar_schema.json 규격."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    height: float = Field(ge=130.0, le=220.0, allow_inf_nan=False, description="신장 (cm)")
+    chest: float = Field(ge=60.0, le=150.0, allow_inf_nan=False, description="가슴 둘레 (cm)")
+    waist: float = Field(ge=45.0, le=140.0, allow_inf_nan=False, description="허리 둘레 (cm)")
+    hip: float = Field(ge=65.0, le=160.0, allow_inf_nan=False, description="골반 둘레 (cm)")
+    shoulder_width: float = Field(
+        alias="shoulderWidth",
+        ge=30.0,
+        le=65.0,
+        allow_inf_nan=False,
+        description="어깨 너비 (cm)",
+    )
+
+
+class MorphWeights(BaseModel):
+    """표준 MorphTarget 가중치 ([0.0, 1.0])."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    morph_chest_scale: MorphWeightValue
+    morph_waist_scale: MorphWeightValue
+    morph_hip_scale: MorphWeightValue
+    morph_shoulder_width: MorphWeightValue
+    morph_height_scale: MorphWeightValue
+
+
+class AvatarProfile(BaseModel):
+    """avatar_schema.json과 100% 일치하는 아바타 복원 결과 스키마."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    avatar_id: UUID = Field(alias="avatarId")
+    measurements_cm: BodyMeasurementsCm = Field(alias="measurementsCm")
+    smplx_betas: list[BetaValue] = Field(alias="smplxBetas", min_length=10, max_length=10)
+    morph_weights: MorphWeights = Field(alias="morphWeights")
+    skin_tone_hex: HexColor = Field(alias="skinToneHex")
+    inference_mode: InferenceMode = Field(alias="inferenceMode")
+    created_at: datetime = Field(alias="createdAt")
+
+
+class AvatarReconstructRequest(BaseModel):
+    """JSON 방식 아바타 복원 요청 스키마."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    measurements_cm: BodyMeasurementsCm = Field(alias="measurementsCm")
+    source_image_path: str | None = Field(
+        default=None,
+        alias="sourceImagePath",
+        max_length=512,
+    )
+    skin_tone_hex: HexColor | None = Field(default=None, alias="skinToneHex")
+    user_id: UUID | None = Field(default=None, alias="userId")
+
+    @field_validator("source_image_path")
+    @classmethod
+    def _reject_path_traversal(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.replace("\\", "/")
+        if normalized.startswith("/") or ".." in normalized.split("/"):
+            raise ValueError("sourceImagePath에 허용되지 않는 경로 패턴이 포함되어 있습니다.")
+        return normalized
+
+
+class AvatarJobResponse(BaseModel):
+    """비동기 아바타 복원 Job 상태 및 완료 결과 응답 스키마."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    job_id: UUID = Field(alias="jobId")
+    status: AvatarJobStatus
+    progress: int = Field(ge=0, le=100)
+    inference_mode: InferenceMode | None = Field(default=None, alias="inferenceMode")
+    result: AvatarProfile | None = None
+    error_message: str | None = Field(default=None, alias="errorMessage")
+    created_at: datetime | None = Field(default=None, alias="createdAt")
+    updated_at: datetime | None = Field(default=None, alias="updatedAt")

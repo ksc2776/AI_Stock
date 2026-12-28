@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="클래식 보브컷">
+  <defs>
+    <radialGradient id="bg_hair_bob_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_hair_bob_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_hair_bob_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#2C1E1A" fill-opacity="0.06"/>
+  <g filter="url(#sh_hair_bob_01)">
+    <circle cx="128" cy="134" r="38" fill="#F2D7C4" stroke="#E2BFA7" stroke-width="2"/><path d="M68 136 C68 78 95 54 128 54 C161 54 188 78 188 136 L192 178 C192 186 176 190 164 184 L166 130 C162 114 146 106 128 106 C110 106 94 114 90 130 L92 184 C80 190 64 186 64 178 Z" fill="#2C1E1A"/><path d="M88 102 C104 82 148 80 172 104" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6" stroke-linecap="round"/>
+  </g>
+</svg>

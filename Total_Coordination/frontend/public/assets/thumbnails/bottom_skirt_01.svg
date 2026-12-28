@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="미디 플리츠 스커트">
+  <defs>
+    <radialGradient id="bg_bottom_skirt_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_bottom_skirt_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_bottom_skirt_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#5B4E47" fill-opacity="0.06"/>
+  <g filter="url(#sh_bottom_skirt_01)">
+    <path d="M90 54 L166 54 L204 202 Q128 214 52 202 Z" fill="#5B4E47"/><rect x="90" y="54" width="76" height="16" rx="3" fill="#443934"/><path d="M106 72 L86 204 M120 72 L112 206 M136 72 L144 206 M150 72 L170 204" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://total-coordination.local/schemas/avatar_schema.json",
+  "title": "AvatarProfile",
+  "description": "3D 토탈 코디네이션 MVP의 신체 치수, SMPL-X betas, MorphTarget 가중치 공용 계약 스키마",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "avatarId",
+    "measurementsCm",
+    "smplxBetas",
+    "morphWeights",
+    "skinToneHex"
+  ],
+  "properties": {
+    "avatarId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "아바타 프로필 고유 식별자 (UUID v4)"
+    },
+    "measurementsCm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "height",
+        "chest",
+        "waist",
+        "hip",
+        "shoulderWidth"
+      ],
+      "properties": {
+        "height": {
+          "type": "number",
+          "minimum": 130.0,
+          "maximum": 220.0,
+          "description": "신장 (cm)"
+        },
+        "chest": {
+          "type": "number",
+          "minimum": 60.0,
+          "maximum": 150.0,
+          "description": "가슴 둘레 (cm)"
+        },
+        "waist": {
+          "type": "number",
+          "minimum": 45.0,
+          "maximum": 140.0,
+          "description": "허리 둘레 (cm)"
+        },
+        "hip": {
+          "type": "number",
+          "minimum": 65.0,
+          "maximum": 160.0,
+          "description": "골반(엉덩이) 둘레 (cm)"
+        },
+        "shoulderWidth": {
+          "type": "number",
+          "minimum": 30.0,
+          "maximum": 65.0,
+          "description": "어깨 너비 (cm)"
+        }
+      }
+    },
+    "smplxBetas": {
+      "type": "array",
+      "description": "SMPL-X 10차원 체형 형상 파라미터 ([-3.0, 3.0])",
+      "minItems": 10,
+      "maxItems": 10,
+      "prefixItems": [
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 },
+        { "type": "number", "minimum": -3.0, "maximum": 3.0 }
+      ],
+      "items": {
+        "type": "number",
+        "minimum": -3.0,
+        "maximum": 3.0
+      }
+    },
+    "morphWeights": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "morph_chest_scale",
+        "morph_waist_scale",
+        "morph_hip_scale",
+        "morph_shoulder_width",
+        "morph_height_scale"
+      ],
+      "properties": {
+        "morph_chest_scale": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "morph_waist_scale": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "morph_hip_scale": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "morph_shoulder_width": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "morph_height_scale": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      }
+    },
+    "skinToneHex": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "피부 톤 RGB HEX 컬러"
+    },
+    "inferenceMode": {
+      "type": "string",
+      "enum": ["cuda", "cpu", "mock"],
+      "description": "복원 파이프라인 실행 모드"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "생성 시각 (ISO 8601)"
+    }
+  },
+  "x-canonical-mapping": {
+    "description": "백엔드(smplx_pipeline.py)와 프론트엔드(MorphBinder.ts)가 공유하는 결정론적 치수 <-> betas <-> MorphTarget 변환 공식",
+    "referenceMeasurementsCm": {
+      "height": 168.0,
+      "chest": 88.0,
+      "waist": 68.0,
+      "hip": 94.0,
+      "shoulderWidth": 40.0
+    },
+    "measurementsToBetas": [
+      "beta[0] = clamp((height - 168.0) / 15.0, -3.0, 3.0)",
+      "beta[1] = clamp((chest - 88.0) / 12.0, -3.0, 3.0)",
+      "beta[2] = clamp((waist - 68.0) / 12.0, -3.0, 3.0)",
+      "beta[3] = clamp((hip - 94.0) / 12.0, -3.0, 3.0)",
+      "beta[4] = clamp((shoulderWidth - 40.0) / 5.0, -3.0, 3.0)",
+      "beta[5] = clamp(((waist / hip) - (68.0 / 94.0)) * 6.0, -3.0, 3.0)",
+      "beta[6] = clamp(((chest - waist) - 20.0) / 10.0, -3.0, 3.0)",
+      "beta[7] = 0.0",
+      "beta[8] = 0.0",
+      "beta[9] = 0.0"
+    ],
+    "betasToMorphWeights": {
+      "morph_height_scale": "clamp01((beta[0] + 3.0) / 6.0)",
+      "morph_chest_scale": "clamp01((beta[1] + 3.0) / 6.0)",
+      "morph_waist_scale": "clamp01((beta[2] + 3.0) / 6.0)",
+      "morph_hip_scale": "clamp01((beta[3] + 3.0) / 6.0)",
+      "morph_shoulder_width": "clamp01((beta[4] + 3.0) / 6.0)"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="미니멀 코트 스니커즈">
+  <defs>
+    <radialGradient id="bg_shoes_sneaker_01" cx="50%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E9EEF5"/>
+    </radialGradient>
+    <filter id="sh_shoes_sneaker_01" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="32" fill="url(#bg_shoes_sneaker_01)"/>
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="none" stroke="#CBD5E1" stroke-opacity="0.55" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="88" fill="#E5E7EB" fill-opacity="0.06"/>
+  <g filter="url(#sh_shoes_sneaker_01)">
+    <path d="M42 156 L42 174 L214 174 C216 162 212 152 200 148 L156 132 L122 100 L92 108 L68 128 C52 134 42 144 42 156 Z" fill="#E5E7EB" stroke="#CBD5E1" stroke-width="2"/><rect x="40" y="162" width="176" height="18" rx="7" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/><path d="M126 112 L138 122 M136 120 L148 130 M146 128 L158 136" stroke="#94A3B8" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+</svg>
