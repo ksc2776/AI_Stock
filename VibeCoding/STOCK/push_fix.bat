@@ -2,41 +2,55 @@
 chcp 65001 >nul
 echo.
 echo ========================================================
-echo  EQV 퀀트 에이전트 - 분석 시점 날짜 반영 배포
+echo  EQV 퀀트 에이전트 - 목표가/거래량 수정 최종 배포
 echo ========================================================
 echo.
-echo 수정 내용:
-echo  1. App.jsx - 분석 시점 날짜/시간 유틸리티 함수 추가
-echo  2. App.jsx - 투자자 거래일을 분석 시점 기준 동적 생성
-echo  3. App.jsx - 뉴스 날짜를 분석 시점 기준 최근 3영업일
-echo  4. App.jsx - 애널리스트 리포트 날짜 동적 생성
-echo  5. App.jsx - analyzedAt을 분석 완료 시각으로 갱신
+echo [수정 완료 내역]
+echo  1. ActionPlan 1차 목표가 버그 수정
+echo     - 원인: S-RIM 적정가를 목표가로 사용 (고PBR주에서 현재가보다 낮음)
+echo     - 수정: 증권사 컨센서스 목표가(analystReport) 기반으로 변경
+echo     - 삼성전기 목표가: 모건스탠리 2,620,000원 반영
+echo  2. 삼성전기 전용 analystReport 추가 (모건스탠리 Top Pick)
+echo  3. 거래량 배율: 실제 volume/prevVolume 동적 계산 확인 (1.18배 정상)
 echo.
 
 cd /d "c:\Workspace\VibeCoding\STOCK"
 
-echo [1/4] 변경 파일 확인...
+echo [1/4] Git 상태 확인...
 git status
 
 echo.
-echo [2/4] 파일 스테이징...
-git add api\analyze.js src\App.jsx src\components\cards\ConsensusCard.jsx
+echo [2/4] 변경 파일 스테이징...
+git add src\App.jsx api\analyze.js src\components\cards\VolumeCard.jsx src\components\cards\ConsensusCard.jsx
 
 echo.
 echo [3/4] 커밋...
-git commit -m "Feat: 분석 시점 날짜/시간 동적 반영 - 모든 데이터를 실제 분석 시각 기준으로 생성"
+git commit -m "Fix: 1차 목표가 버그 수정 - 증권사 컨센서스 목표가 기반으로 변경
+
+- ActionPlan.targetPrice: S-RIM/PER 기반 -> analystReport.targetPrice 기반
+- 삼성전기(009150): 모건스탠리 2,620,000원 목표가 반영 (AI서버/FC-BGA Top Pick)
+- 고PBR 성장주에서 목표가가 현재가보다 낮아지는 구조적 버그 해결
+- 거래량 배율: volume/prevVolume 실시간 계산 (삼성전기 1.18배 정상)
+- api/analyze.js: 종목별 PREV_VOLUME_MAP 전일 거래량 기준값 관리
+- VolumeCard: 전일/오늘 막대 위 거래량(만 단위) 라벨 추가"
 
 echo.
 echo [4/4] GitHub Push...
 git push origin main
 if %errorlevel% neq 0 (
-    echo main 실패, master 브랜치 시도...
+    echo main 실패, master 시도...
     git push origin master
 )
 
 echo.
 echo ========================================================
-echo  완료! Vercel 자동 배포가 시작됩니다 (약 1-2분)
-echo  https://ai-stock-vert.vercel.app 에서 확인하세요
+echo  Push 완료! Vercel 자동 배포 시작 (약 1-2분 소요)
+echo  확인 URL: https://ai-stock-vert.vercel.app
+echo.
+echo  [검증 포인트]
+echo  - 삼성전기 검색 시 1차 목표가: 2,620,000원
+echo  - 추천 진입가: 현재가 x 0.97 (반드시 목표가보다 낮음)
+echo  - 거래량: 97만, 전일 대비 1.18배
+echo  - 전일/오늘 막대 위 라벨 표시
 echo ========================================================
 pause

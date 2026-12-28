@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ai-board-of-advisors",
+  "version": "0.1.0",
+  "description": "A reusable virtual business advisory board with concise and structured debate workflows.",
+  "author": { "name": "Private plugin" },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "AI Board of Advisors",
+        "shortDescription": "Structured business advice",
+        "longDescription": "Two reusable advisory workflows: a concise five-perspective critique and a detailed Korean seven-member business debate.",
+        "developerName": "Private plugin",
+        "category": "Productivity",
+        "capabilities": [],
+        "defaultPrompt": "Use the AI Board of Advisors skill that best fits my business question."
+      }
+    }
+  }
+}
