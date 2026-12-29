@@ -8,6 +8,24 @@ export interface PhotoProjectionAdjustments {
   scale: number;
   blendStrength: number;
   matchSkinTone: boolean;
+  autoFit?: boolean;
+}
+
+export interface PhotoCropRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+}
+
+export interface AutoFitAnalysis {
+  cropRect: PhotoCropRect;
+  recommendedOffsetX: number;
+  recommendedOffsetY: number;
+  recommendedScale: number;
+  detectedSkinToneHex: string | null;
+  confidence: number;
+  method: 'face-detector' | 'skin-silhouette' | 'fallback';
 }
 
 export interface MultiViewPhotoInput {
@@ -23,6 +41,7 @@ export const DEFAULT_PHOTO_ADJUSTMENTS: PhotoProjectionAdjustments = {
   scale: 1.0,
   blendStrength: 0.88,
   matchSkinTone: true,
+  autoFit: true,
 };
 
 export interface ProceduralSkinMaps {
@@ -67,7 +86,350 @@ function normalizeAdjustments(
     ),
     matchSkinTone:
       adjustments?.matchSkinTone ?? DEFAULT_PHOTO_ADJUSTMENTS.matchSkinTone,
+    autoFit: adjustments?.autoFit ?? DEFAULT_PHOTO_ADJUSTMENTS.autoFit ?? true,
   };
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (value: number) =>
+    clamp(Math.round(value), 0, 255).toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+}
+
+function isSkinToneRgb(r: number, g: number, b: number): boolean {
+  const y = 0.299 * r + 0.587 * g + 0.114 * b;
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  return y >= 55 && y <= 240 && cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
+}
+
+function makeCenteredSquareCrop(
+  cx: number,
+  cy: number,
+  sideNormalized: number,
+): PhotoCropRect {
+  const sw = clamp(sideNormalized, 0.18, 1.0);
+  const sh = sw;
+  const sx = clamp(cx - sw * 0.5, 0, Math.max(0, 1 - sw));
+  const sy = clamp(cy - sh * 0.5, 0, Math.max(0, 1 - sh));
+  return { sx, sy, sw, sh };
+}
+
+/**
+ * 픽셀 버퍼(RGBA)에서 배경/피부색/전경 실루엣을 분석해
+ * 얼굴(front) 또는 두상(side/back)을 아바타 UV 크기에 맞춘 정규화 cropRect를 반환한다.
+ */
+export function analyzePixelBufferAutoFit(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  view: PhotoViewAngle,
+): AutoFitAnalysis {
+  const defaultCrop: PhotoCropRect = { sx: 0, sy: 0, sw: 1, sh: 1 };
+  const safeW = Math.floor(width);
+  const safeH = Math.floor(height);
+  if (safeW < 8 || safeH < 8 || pixels.length < safeW * safeH * 4) {
+    return {
+      cropRect: defaultCrop,
+      recommendedOffsetX: 0,
+      recommendedOffsetY: 0,
+      recommendedScale: 1.0,
+      detectedSkinToneHex: null,
+      confidence: 0,
+      method: 'fallback',
+    };
+  }
+
+  // 1. 4개 모서리 평균으로 배경색 기준 추정
+  const cornerPatch = Math.max(2, Math.floor(Math.min(safeW, safeH) * 0.08));
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let bgCount = 0;
+  const sampleCorner = (startX: number, startY: number): void => {
+    for (let y = startY; y < startY + cornerPatch && y < safeH; y += 1) {
+      for (let x = startX; x < startX + cornerPatch && x < safeW; x += 1) {
+        const idx = (y * safeW + x) * 4;
+        if (pixels[idx + 3] < 128) {
+          continue;
+        }
+        bgR += pixels[idx];
+        bgG += pixels[idx + 1];
+        bgB += pixels[idx + 2];
+        bgCount += 1;
+      }
+    }
+  };
+  sampleCorner(0, 0);
+  sampleCorner(Math.max(0, safeW - cornerPatch), 0);
+  sampleCorner(0, Math.max(0, safeH - cornerPatch));
+  sampleCorner(Math.max(0, safeW - cornerPatch), Math.max(0, safeH - cornerPatch));
+
+  const hasBgSample = bgCount > 0;
+  if (hasBgSample) {
+    bgR /= bgCount;
+    bgG /= bgCount;
+    bgB /= bgCount;
+  }
+
+  // 2. 전경 바운딩 박스 추출
+  let fgMinX = safeW;
+  let fgMaxX = -1;
+  let fgMinY = safeH;
+  let fgMaxY = -1;
+  let fgCount = 0;
+
+  for (let y = 0; y < safeH; y += 1) {
+    for (let x = 0; x < safeW; x += 1) {
+      const idx = (y * safeW + x) * 4;
+      const a = pixels[idx + 3];
+      if (a < 128) {
+        continue;
+      }
+      const r = pixels[idx];
+      const g = pixels[idx + 1];
+      const b = pixels[idx + 2];
+      const dist = hasBgSample
+        ? Math.hypot(r - bgR, g - bgG, b - bgB)
+        : 999;
+      if (dist >= 28) {
+        fgCount += 1;
+        if (x < fgMinX) fgMinX = x;
+        if (x > fgMaxX) fgMaxX = x;
+        if (y < fgMinY) fgMinY = y;
+        if (y > fgMaxY) fgMaxY = y;
+      }
+    }
+  }
+
+  const totalPixels = safeW * safeH;
+  const hasForeground = fgCount >= totalPixels * 0.02 && fgMaxX > fgMinX && fgMaxY > fgMinY;
+  const fgW = hasForeground ? fgMaxX - fgMinX + 1 : safeW;
+  const fgH = hasForeground ? fgMaxY - fgMinY + 1 : safeH;
+  const fgOriginX = hasForeground ? fgMinX : 0;
+  const fgOriginY = hasForeground ? fgMinY : 0;
+
+  // 3. 정면 뷰: 상단 전경 영역에서 피부색 얼굴 클러스터 검출
+  if (view === 'front') {
+    const searchMaxY = Math.min(safeH - 1, Math.floor(fgOriginY + fgH * 0.52));
+    let skinMinX = safeW;
+    let skinMaxX = -1;
+    let skinMinY = safeH;
+    let skinMaxY = -1;
+    let skinSumX = 0;
+    let skinSumY = 0;
+    let skinR = 0;
+    let skinG = 0;
+    let skinB = 0;
+    let skinCount = 0;
+
+    for (let y = fgOriginY; y <= searchMaxY; y += 1) {
+      for (let x = fgOriginX; x <= fgOriginX + fgW - 1 && x < safeW; x += 1) {
+        const idx = (y * safeW + x) * 4;
+        if (pixels[idx + 3] < 180) {
+          continue;
+        }
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        const bgDist = hasBgSample ? Math.hypot(r - bgR, g - bgG, b - bgB) : 999;
+        if (bgDist < 22) {
+          continue;
+        }
+        if (isSkinToneRgb(r, g, b)) {
+          skinCount += 1;
+          skinSumX += x;
+          skinSumY += y;
+          skinR += r;
+          skinG += g;
+          skinB += b;
+          if (x < skinMinX) skinMinX = x;
+          if (x > skinMaxX) skinMaxX = x;
+          if (y < skinMinY) skinMinY = y;
+          if (y > skinMaxY) skinMaxY = y;
+        }
+      }
+    }
+
+    if (skinCount >= Math.max(12, Math.floor(totalPixels * 0.004)) && skinMaxX > skinMinX && skinMaxY > skinMinY) {
+      const boxW = (skinMaxX - skinMinX + 1) / safeW;
+      const boxH = (skinMaxY - skinMinY + 1) / safeH;
+      const cx = skinSumX / skinCount / safeW;
+      const cy = skinSumY / skinCount / safeH;
+      // 얼굴이 UV 캔버스 중심(높이 약 68%)을 채우도록 여유 배율 1.38 적용
+      const targetSide = clamp(Math.max(boxW * 1.48, boxH * 1.38), 0.22, 1.0);
+      const cropRect = makeCenteredSquareCrop(cx, cy - boxH * 0.04, targetSide);
+      const confidence = clamp(0.55 + Math.min(0.4, skinCount / (totalPixels * 0.12)), 0.55, 0.95);
+      return {
+        cropRect,
+        recommendedOffsetX: 0,
+        recommendedOffsetY: 0,
+        recommendedScale: 1.0,
+        detectedSkinToneHex: rgbToHex(skinR / skinCount, skinG / skinCount, skinB / skinCount),
+        confidence,
+        method: 'skin-silhouette',
+      };
+    }
+  }
+
+  // 4. 측면/뒷면 또는 피부 미검출 정면: 전경 실루엣 기반 상단 두상 자동 크롭
+  if (hasForeground) {
+    const aspectRatio = fgH / Math.max(1, fgW);
+    const normFgW = fgW / safeW;
+    const normFgH = fgH / safeH;
+    const normCenterX = (fgOriginX + fgW * 0.5) / safeW;
+
+    if (aspectRatio > 1.25) {
+      // 전신/반신 사진 -> 최상단 두상 영역을 정사각형으로 크롭
+      const headHeightNorm = clamp(normFgH * 0.28, normFgW * 0.52, normFgH * 0.55);
+      const headCenterY = fgOriginY / safeH + headHeightNorm * 0.48;
+      const side = clamp(headHeightNorm * 1.18, 0.22, 1.0);
+      return {
+        cropRect: makeCenteredSquareCrop(normCenterX, headCenterY, side),
+        recommendedOffsetX: 0,
+        recommendedOffsetY: 0,
+        recommendedScale: 1.0,
+        detectedSkinToneHex: null,
+        confidence: 0.72,
+        method: 'skin-silhouette',
+      };
+    }
+
+    const side = clamp(Math.max(normFgW, normFgH) * 1.05, 0.28, 1.0);
+    const headCenterY = (fgOriginY + fgH * 0.48) / safeH;
+    return {
+      cropRect: makeCenteredSquareCrop(normCenterX, headCenterY, side),
+      recommendedOffsetX: 0,
+      recommendedOffsetY: 0,
+      recommendedScale: 1.0,
+      detectedSkinToneHex: null,
+      confidence: 0.64,
+      method: 'skin-silhouette',
+    };
+  }
+
+  return {
+    cropRect: defaultCrop,
+    recommendedOffsetX: 0,
+    recommendedOffsetY: 0,
+    recommendedScale: 1.0,
+    detectedSkinToneHex: null,
+    confidence: 0.35,
+    method: 'fallback',
+  };
+}
+
+const AUTO_FIT_CACHE = new WeakMap<HTMLImageElement, Partial<Record<PhotoViewAngle, AutoFitAnalysis>>>();
+
+/**
+ * 이미지에서 자동 크기 맞춤 영역(cropRect)을 동기 분석한다 (오프스크린 128x128 캔버스).
+ */
+export function analyzePhotoAutoFit(
+  image: HTMLImageElement | null,
+  view: PhotoViewAngle,
+): AutoFitAnalysis {
+  const fallback: AutoFitAnalysis = {
+    cropRect: { sx: 0, sy: 0, sw: 1, sh: 1 },
+    recommendedOffsetX: 0,
+    recommendedOffsetY: 0,
+    recommendedScale: 1.0,
+    detectedSkinToneHex: null,
+    confidence: 0.35,
+    method: 'fallback',
+  };
+  if (!image) {
+    return fallback;
+  }
+  const cachedByView = AUTO_FIT_CACHE.get(image);
+  if (cachedByView?.[view]) {
+    return cachedByView[view]!;
+  }
+
+  const sampleSize = 128;
+  const surface = createCanvas2D(sampleSize);
+  if (!surface || typeof surface.ctx.getImageData !== 'function') {
+    return fallback;
+  }
+
+  try {
+    surface.ctx.drawImage(image, 0, 0, sampleSize, sampleSize);
+    const imgData = surface.ctx.getImageData(0, 0, sampleSize, sampleSize);
+    const analysis = analyzePixelBufferAutoFit(imgData.data, sampleSize, sampleSize, view);
+    const nextCache = cachedByView ?? {};
+    nextCache[view] = analysis;
+    AUTO_FIT_CACHE.set(image, nextCache);
+    return analysis;
+  } catch {
+    return fallback;
+  }
+}
+
+interface NativeFaceDetectorResult {
+  boundingBox: { x: number; y: number; width: number; height: number };
+}
+
+interface NativeFaceDetector {
+  detect: (image: HTMLImageElement) => Promise<NativeFaceDetectorResult[]>;
+}
+
+interface WindowWithFaceDetector extends Window {
+  FaceDetector?: new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => NativeFaceDetector;
+}
+
+/**
+ * 정면 사진에서 브라우저 FaceDetector API가 지원되면 우선 사용하고,
+ * 미지원/미검출/측면·뒷면은 픽셀 실루엣 분석으로 자동 폴백한다.
+ */
+export async function detectAutoFitForImage(
+  image: HTMLImageElement | null,
+  view: PhotoViewAngle,
+): Promise<AutoFitAnalysis> {
+  if (!image) {
+    return analyzePhotoAutoFit(null, view);
+  }
+  const pixelAnalysis = analyzePhotoAutoFit(image, view);
+
+  if (view === 'front' && typeof window !== 'undefined') {
+    const win = window as WindowWithFaceDetector;
+    if (typeof win.FaceDetector === 'function') {
+      try {
+        const detector = new win.FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
+        const faces = await detector.detect(image);
+        const face = faces[0];
+        const imgW = image.naturalWidth || image.width || 1;
+        const imgH = image.naturalHeight || image.height || 1;
+        if (face && face.boundingBox.width > 12 && face.boundingBox.height > 12) {
+          const cx = (face.boundingBox.x + face.boundingBox.width * 0.5) / imgW;
+          const cy = (face.boundingBox.y + face.boundingBox.height * 0.48) / imgH;
+          const side = clamp(
+            Math.max(
+              (face.boundingBox.width / imgW) * 1.48,
+              (face.boundingBox.height / imgH) * 1.42,
+            ),
+            0.2,
+            1.0,
+          );
+          const result: AutoFitAnalysis = {
+            cropRect: makeCenteredSquareCrop(cx, cy, side),
+            recommendedOffsetX: 0,
+            recommendedOffsetY: 0,
+            recommendedScale: 1.0,
+            detectedSkinToneHex: pixelAnalysis.detectedSkinToneHex,
+            confidence: 0.96,
+            method: 'face-detector',
+          };
+          const cached = AUTO_FIT_CACHE.get(image) ?? {};
+          cached.front = result;
+          AUTO_FIT_CACHE.set(image, cached);
+          return result;
+        }
+      } catch {
+        // FaceDetector 실패 시 픽셀 실루엣 분석 결과를 그대로 사용
+      }
+    }
+  }
+
+  return pixelAnalysis;
 }
 
 /**
@@ -117,21 +479,24 @@ export function isSafeHttpsGlbUrl(url: string | null | undefined): url is string
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'https:') {
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     return false;
   }
   const host = parsed.hostname.toLowerCase();
+  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   if (
-    host === 'localhost' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host === '0.0.0.0' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
+    bareHost === 'localhost' ||
+    bareHost === '::1' ||
+    bareHost === '0.0.0.0' ||
+    bareHost.startsWith('fc') ||
+    bareHost.startsWith('fd') ||
+    bareHost.startsWith('fe80:') ||
+    bareHost.endsWith('.local') ||
+    bareHost.endsWith('.internal')
   ) {
     return false;
   }
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bareHost);
   if (ipv4Match) {
     const a = Number(ipv4Match[1]);
     const b = Number(ipv4Match[2]);
@@ -268,18 +633,40 @@ function computeSkinBalanceTint(
   }
 }
 
-function drawCoverImage(
+function drawAutoFittedImage(
   ctx: CanvasRenderingContext2D,
   image: HTMLImageElement,
   size: number,
+  cropRect: PhotoCropRect | null,
   offsetX: number,
   offsetY: number,
   scale: number,
 ): void {
   const imgW = image.naturalWidth || image.width || size;
   const imgH = image.naturalHeight || image.height || size;
-  const aspect = imgW / Math.max(1, imgH);
 
+  if (cropRect && cropRect.sw > 0 && cropRect.sh > 0) {
+    const srcX = clamp(cropRect.sx * imgW, 0, Math.max(0, imgW - 1));
+    const srcY = clamp(cropRect.sy * imgH, 0, Math.max(0, imgH - 1));
+    const srcW = clamp(cropRect.sw * imgW, 1, imgW - srcX);
+    const srcH = clamp(cropRect.sh * imgH, 1, imgH - srcY);
+    const aspect = srcW / Math.max(1, srcH);
+
+    let drawW = size * scale;
+    let drawH = size * scale;
+    if (aspect >= 1) {
+      drawW = drawH * aspect;
+    } else {
+      drawH = drawW / Math.max(0.01, aspect);
+    }
+
+    const dx = (size - drawW) * 0.5 + offsetX * size * 0.4;
+    const dy = (size - drawH) * 0.5 + offsetY * size * 0.4;
+    ctx.drawImage(image, srcX, srcY, srcW, srcH, dx, dy, drawW, drawH);
+    return;
+  }
+
+  const aspect = imgW / Math.max(1, imgH);
   let drawW = size * scale;
   let drawH = size * scale;
   if (aspect >= 1) {
@@ -295,7 +682,7 @@ function drawCoverImage(
 
 /**
  * 정면 사진을 face_mesh UV(눈 v≈0.42, 입 v≈0.72)에 맞춘
- * 페더링 타원 마스크 + 피부톤 자동 컬러 밸런싱 오프스크린 캔버스로 합성한다.
+ * 자동 얼굴 크기 맞춤 + 페더링 타원 마스크 + 피부톤 자동 컬러 밸런싱 오프스크린 캔버스로 합성한다.
  */
 export function buildFrontFacePhotoCanvas(
   image: HTMLImageElement | null,
@@ -315,16 +702,17 @@ export function buildFrontFacePhotoCanvas(
 
   const adj = normalizeAdjustments(adjustments);
   const { canvas, ctx } = surface;
+  const cropRect = adj.autoFit ? analyzePhotoAutoFit(image, 'front').cropRect : null;
 
   ctx.save();
   if (typeof ctx.clearRect === 'function') {
     ctx.clearRect(0, 0, safeSize, safeSize);
   }
 
-  // 1. 정면 사진 cover 배치 (오프셋/스케일 적용)
+  // 1. 정면 사진 자동 크기 맞춤 배치 (오프셋/스케일 미세 보정 추가 적용)
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = adj.blendStrength;
-  drawCoverImage(ctx, image, safeSize, adj.offsetX, adj.offsetY, adj.scale);
+  drawAutoFittedImage(ctx, image, safeSize, cropRect, adj.offsetX, adj.offsetY, adj.scale);
 
   // 2. 피부톤 자동 컬러 밸런싱 (targetSkinToneHex에 부드럽게 톤 정합)
   if (adj.matchSkinTone) {
@@ -398,8 +786,16 @@ export function buildHeadBackTexture(
   ctx.fillStyle = safeBaseHex;
   ctx.fillRect(0, 0, safeSize, safeSize);
 
-  // 측면 사진: 좌·우 측두부 영역에 대칭 배치 + 소프트 페더링
+  // 측면 사진: 자동 두상 크롭 + 좌·우 측두부 대칭 배치 + 소프트 페더링
   if (sideImage) {
+    const sideCrop = adj.autoFit ? analyzePhotoAutoFit(sideImage, 'side').cropRect : null;
+    const sImgW = sideImage.naturalWidth || sideImage.width || safeSize;
+    const sImgH = sideImage.naturalHeight || sideImage.height || safeSize;
+    const srcX = sideCrop ? clamp(sideCrop.sx * sImgW, 0, Math.max(0, sImgW - 1)) : 0;
+    const srcY = sideCrop ? clamp(sideCrop.sy * sImgH, 0, Math.max(0, sImgH - 1)) : 0;
+    const srcW = sideCrop ? clamp(sideCrop.sw * sImgW, 1, sImgW - srcX) : sImgW;
+    const srcH = sideCrop ? clamp(sideCrop.sh * sImgH, 1, sImgH - srcY) : sImgH;
+
     const drawSideHalf = (mirror: boolean, xStart: number): void => {
       ctx.save();
       ctx.beginPath();
@@ -416,7 +812,7 @@ export function buildHeadBackTexture(
       const drawW = halfW * adj.scale;
       const dy = (safeSize - drawH) * 0.5 + adj.offsetY * safeSize * 0.25;
       const drawX = mirror ? -(drawW - halfW) * 0.5 : xStart - (drawW - halfW) * 0.5;
-      ctx.drawImage(sideImage, drawX, dy, drawW, drawH);
+      ctx.drawImage(sideImage, srcX, srcY, srcW, srcH, drawX, dy, drawW, drawH);
       ctx.restore();
     };
 
@@ -424,11 +820,12 @@ export function buildHeadBackTexture(
     drawSideHalf(true, safeSize * 0.5);
   }
 
-  // 뒷면 사진: 후두부 중앙 영역에 오버레이 + 가장자리 그라디언트 블렌드
+  // 뒷면 사진: 자동 두상 크롭 + 후두부 중앙 영역 오버레이
   if (backImage) {
+    const backCrop = adj.autoFit ? analyzePhotoAutoFit(backImage, 'back').cropRect : null;
     ctx.save();
     ctx.globalAlpha = adj.blendStrength;
-    drawCoverImage(ctx, backImage, safeSize, 0, adj.offsetY * 0.5, adj.scale);
+    drawAutoFittedImage(ctx, backImage, safeSize, backCrop, 0, adj.offsetY * 0.5, adj.scale);
     ctx.restore();
   }
 

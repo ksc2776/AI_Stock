@@ -552,6 +552,10 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
               patch.matchSkinTone !== undefined
                 ? patch.matchSkinTone
                 : current.matchSkinTone,
+            autoFit:
+              patch.autoFit !== undefined
+                ? patch.autoFit
+                : (current.autoFit ?? true),
           },
         },
       };

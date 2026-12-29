@@ -27,6 +27,7 @@ import {
   isFaceMesh,
 } from '../MaterialCustomizer';
 import {
+  analyzePixelBufferAutoFit,
   buildFrontFacePhotoCanvas,
   buildHeadBackTexture,
   createProceduralSkinMaps,
@@ -756,6 +757,7 @@ describe('PhotoTextureMapper & Realism Materials', () => {
       scale: 1.0,
       blendStrength: 0.88,
       matchSkinTone: true,
+      autoFit: true,
     });
 
     expect(isSafePhotoUrl('blob:http://localhost:15173/abc')).toBe(true);
@@ -844,8 +846,9 @@ describe('PhotoTextureMapper & Realism Materials', () => {
       256,
     );
     expect(frontCanvas).toBeInstanceOf(HTMLCanvasElement);
-    expect(drawImage).toHaveBeenCalledTimes(1);
-    expect(getImageData).toHaveBeenCalledTimes(1);
+    // 1회: auto-fit 분석용 128x128 샘플링, 1회: 자동 크롭 투영 렌더링
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(getImageData).toHaveBeenCalledTimes(2);
 
     const backTexture = buildHeadBackTexture(
       fakeImg,
@@ -955,5 +958,63 @@ describe('PhotoTextureMapper & Realism Materials', () => {
     fakeBump.dispose();
     fakeRough.dispose();
     headBackTex.dispose();
+  });
+
+  it('auto-fits front face and side/back head crop rects from full-body pixel buffers and hardens GLB URL check', () => {
+    const w = 100;
+    const h = 100;
+    const makeBuf = (fill: [number, number, number, number]) => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i += 1) {
+        buf[i * 4] = fill[0];
+        buf[i * 4 + 1] = fill[1];
+        buf[i * 4 + 2] = fill[2];
+        buf[i * 4 + 3] = fill[3];
+      }
+      return buf;
+    };
+    const paintRect = (
+      buf: Uint8ClampedArray,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      rgba: [number, number, number, number],
+    ) => {
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const idx = (y * w + x) * 4;
+          buf[idx] = rgba[0];
+          buf[idx + 1] = rgba[1];
+          buf[idx + 2] = rgba[2];
+          buf[idx + 3] = rgba[3];
+        }
+      }
+    };
+
+    // 밝은 회색 배경 + 상단 피부색 얼굴(38..62, 12..30) + 하단 어두운 의상 전신 실루엣(34..66, 30..92)
+    const frontPixels = makeBuf([240, 240, 240, 255]);
+    paintRect(frontPixels, 38, 12, 62, 30, [224, 178, 148, 255]);
+    paintRect(frontPixels, 34, 30, 66, 92, [40, 48, 64, 255]);
+
+    const frontFit = analyzePixelBufferAutoFit(frontPixels, w, h, 'front');
+    expect(frontFit.method).toBe('skin-silhouette');
+    expect(frontFit.cropRect.sy).toBeLessThan(0.25);
+    expect(frontFit.cropRect.sh).toBeLessThan(0.55);
+    expect(frontFit.detectedSkinToneHex).toBe('#E0B294');
+
+    // 측면/뒷면 전신 실루엣 -> 상단 두상 자동 크롭
+    const sidePixels = makeBuf([240, 240, 240, 255]);
+    paintRect(sidePixels, 40, 10, 60, 92, [45, 36, 32, 255]);
+    const sideFit = analyzePixelBufferAutoFit(sidePixels, w, h, 'side');
+    expect(sideFit.method).toBe('skin-silhouette');
+    expect(sideFit.cropRect.sy).toBeLessThan(0.2);
+    expect(sideFit.cropRect.sh).toBeLessThan(0.55);
+
+    // GLB URL 자격증명·IPv6 사설 대역 차단 보강 검증
+    expect(isSafeHttpsGlbUrl('https://user:pass@cdn.example.com/a.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://[fd00::1]/a.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://[fe80::1]/a.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://cdn.example.com/models/avatar.glb')).toBe(true);
   });
 });

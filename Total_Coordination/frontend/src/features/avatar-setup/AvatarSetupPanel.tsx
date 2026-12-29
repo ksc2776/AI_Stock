@@ -24,6 +24,8 @@ import {
 } from '@contracts/catalog_types';
 import {
   DEFAULT_PHOTO_ADJUSTMENTS,
+  detectAutoFitForImage,
+  loadPhotoImage,
   type PhotoViewAngle,
 } from '../../engine/PhotoTextureMapper';
 import {
@@ -155,6 +157,14 @@ export function AvatarSetupPanel() {
     side: null,
     back: null,
   });
+  const [autoFitStatus, setAutoFitStatus] = useState<
+    Record<PhotoViewAngle, 'idle' | 'analyzing' | 'fitted' | 'fallback'>
+  >({
+    front: 'idle',
+    side: 'idle',
+    back: 'idle',
+  });
+  const [completionBanner, setCompletionBanner] = useState<string | null>(null);
   const [cameraModalView, setCameraModalView] = useState<PhotoViewAngle | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -227,8 +237,58 @@ export function AvatarSetupPanel() {
     }
   };
 
+  const autoFitSeqRef = useRef<Record<PhotoViewAngle, number>>({
+    front: 0,
+    side: 0,
+    back: 0,
+  });
+
+  const runAutoFitForView = useCallback(
+    async (view: PhotoViewAngle, url: string, resetManualOffsets: boolean) => {
+      const seq = ++autoFitSeqRef.current[view];
+      setAutoFitStatus((prev) => ({ ...prev, [view]: 'analyzing' }));
+      if (resetManualOffsets) {
+        updatePhotoAdjustments({
+          autoFit: true,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1.0,
+        });
+      }
+
+      const image = await loadPhotoImage(url);
+      if (!isMountedRef.current || seq !== autoFitSeqRef.current[view]) {
+        return;
+      }
+      if (!image) {
+        setAutoFitStatus((prev) => ({ ...prev, [view]: 'fallback' }));
+        return;
+      }
+
+      const analysis = await detectAutoFitForImage(image, view);
+      if (!isMountedRef.current || seq !== autoFitSeqRef.current[view]) {
+        return;
+      }
+
+      if (
+        view === 'front' &&
+        analysis.detectedSkinToneHex &&
+        useCoordinatorStore.getState().photoTextures.adjustments.matchSkinTone
+      ) {
+        setSkinTone(analysis.detectedSkinToneHex);
+      }
+
+      setAutoFitStatus((prev) => ({
+        ...prev,
+        [view]: analysis.method === 'fallback' ? 'fallback' : 'fitted',
+      }));
+    },
+    [setSkinTone, updatePhotoAdjustments],
+  );
+
   const applyPhotoFile = (view: PhotoViewAngle, file: File) => {
     setSubmitError(null);
+    setCompletionBanner(null);
     if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
       setSubmitError('PNG, JPG, WebP 형식의 이미지 파일만 업로드할 수 있습니다.');
       return;
@@ -237,6 +297,7 @@ export function AvatarSetupPanel() {
     setPhotoFiles((prev) => ({ ...prev, [view]: file }));
     // Store revokes the previous blob URL safely while preserving active textures across tab switches
     setPhotoTextureUrl(view, nextUrl);
+    void runAutoFitForView(view, nextUrl, view === 'front');
   };
 
   const handlePhotoChange =
@@ -250,18 +311,32 @@ export function AvatarSetupPanel() {
     };
 
   const handleRemovePhoto = (view: PhotoViewAngle) => {
+    autoFitSeqRef.current[view] += 1;
     setPhotoFiles((prev) => ({ ...prev, [view]: null }));
+    setAutoFitStatus((prev) => ({ ...prev, [view]: 'idle' }));
     setPhotoTextureUrl(view, null);
   };
 
   const handleClearAllPhotos = () => {
+    autoFitSeqRef.current.front += 1;
+    autoFitSeqRef.current.side += 1;
+    autoFitSeqRef.current.back += 1;
     setPhotoFiles({ front: null, side: null, back: null });
+    setAutoFitStatus({ front: 'idle', side: 'idle', back: 'idle' });
+    setCompletionBanner(null);
     clearPhotoTextures();
   };
 
   const handleApplyJobCompletion = (job: {
     result?: typeof avatar | null;
     customAvatarGlbUrl?: string | null;
+    multiViewAnalysis?: {
+      viewsProvided: PhotoViewAngle[];
+      estimatedSkinToneHex?: string | null;
+      estimatedHairColorHex?: string | null;
+      silhouetteConfidence: number;
+      estimatedMeasurementsCm?: BodyMeasurementsCm | null;
+    } | null;
   }) => {
     if (job.result) {
       applyAvatarProfile(job.result);
@@ -270,6 +345,31 @@ export function AvatarSetupPanel() {
       setCustomAvatarGlbUrl(job.customAvatarGlbUrl);
     } else {
       setCustomAvatarGlbUrl(null);
+    }
+
+    const analysis = job.multiViewAnalysis;
+    if (analysis) {
+      if (analysis.estimatedMeasurementsCm) {
+        setMeasurements(analysis.estimatedMeasurementsCm);
+      }
+      if (analysis.estimatedSkinToneHex) {
+        setSkinTone(analysis.estimatedSkinToneHex);
+      }
+      if (analysis.estimatedHairColorHex) {
+        if (!useCoordinatorStore.getState().outfit.parts.hair) {
+          equipPart('hair', 'hair_bob_01');
+        }
+        updatePartMaterial('hair', { colorHex: analysis.estimatedHairColorHex });
+      }
+      updatePhotoAdjustments({
+        autoFit: true,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1.0,
+      });
+      setCompletionBanner(
+        '사진 크기 자동 맞춤 및 3D 아바타 매핑이 완료되었습니다.',
+      );
     }
   };
 
@@ -502,7 +602,11 @@ export function AvatarSetupPanel() {
                       </span>
                       {url ? (
                         <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                          매핑 중
+                          {autoFitStatus[meta.angle] === 'analyzing'
+                            ? '크기 맞춤 중...'
+                            : autoFitStatus[meta.angle] === 'fitted'
+                              ? '자동 맞춤 완료'
+                              : '매핑 중'}
                         </span>
                       ) : null}
                     </div>
@@ -567,15 +671,38 @@ export function AvatarSetupPanel() {
               </div>
               <button
                 type="button"
-                onClick={() => updatePhotoAdjustments({ ...DEFAULT_PHOTO_ADJUSTMENTS })}
+                onClick={() => {
+                  updatePhotoAdjustments({ ...DEFAULT_PHOTO_ADJUSTMENTS, autoFit: true });
+                  if (photoTextures.frontUrl) {
+                    void runAutoFitForView('front', photoTextures.frontUrl, true);
+                  }
+                  if (photoTextures.sideUrl) {
+                    void runAutoFitForView('side', photoTextures.sideUrl, false);
+                  }
+                  if (photoTextures.backUrl) {
+                    void runAutoFitForView('back', photoTextures.backUrl, false);
+                  }
+                }}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
               >
                 <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
-                초기화
+                자동 맞춤 재적용
               </button>
             </div>
 
             <div className="space-y-2.5">
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[11px] text-slate-200">
+                <span>자동 크기 맞춤 (얼굴/두상 자동 인식)</span>
+                <input
+                  type="checkbox"
+                  checked={adjustments.autoFit ?? true}
+                  aria-label="자동 크기 맞춤"
+                  onChange={(event) =>
+                    updatePhotoAdjustments({ autoFit: event.target.checked })
+                  }
+                  className="h-4 w-4 accent-[#d4a574]"
+                />
+              </label>
               <div>
                 <div className="mb-0.5 flex items-center justify-between text-[11px]">
                   <label htmlFor="photo-offset-x" className="text-slate-300">
@@ -886,6 +1013,15 @@ export function AvatarSetupPanel() {
         {submitError ? (
           <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
             {submitError}
+          </div>
+        ) : null}
+
+        {completionBanner ? (
+          <div
+            role="status"
+            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200"
+          >
+            {completionBanner}
           </div>
         ) : null}
 

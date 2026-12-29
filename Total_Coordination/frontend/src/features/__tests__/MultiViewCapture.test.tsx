@@ -145,6 +145,19 @@ describe('Multi-view capture, face mapping adjustments, providers & living motio
     expect(adj.scale).toBeCloseTo(1.24, 2);
     expect(adj.blendStrength).toBeCloseTo(0.66, 2);
     expect(adj.matchSkinTone).toBe(false);
+    expect(adj.autoFit).toBe(true);
+
+    await user.click(screen.getByLabelText('자동 크기 맞춤'));
+    expect(useCoordinatorStore.getState().photoTextures.adjustments.autoFit).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: '자동 맞춤 재적용' }));
+    const resetAdj = useCoordinatorStore.getState().photoTextures.adjustments;
+    expect(resetAdj.autoFit).toBe(true);
+    expect(resetAdj.offsetX).toBeCloseTo(0, 2);
+    expect(resetAdj.offsetY).toBeCloseTo(0, 2);
+    expect(resetAdj.scale).toBeCloseTo(1, 2);
+    expect(resetAdj.blendStrength).toBeCloseTo(0.88, 2);
+    expect(resetAdj.matchSkinTone).toBe(true);
   });
 
   it('toggles living motion state from viewport preset bar', async () => {
