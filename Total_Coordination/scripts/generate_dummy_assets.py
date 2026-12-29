@@ -21,6 +21,7 @@ import json
 import math
 import struct
 import sys
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,14 @@ CATALOG_ITEMS: tuple[dict[str, Any], ...] = (
 
 SKIN_COLOR_HEX = "#E8C3A9"
 EYE_COLOR_HEX = "#231F20"
+SCLERA_COLOR_HEX = "#F6F2ED"
+IRIS_COLOR_HEX = "#3E2618"
+CORNEA_COLOR_HEX = "#FFFFFF"
+EYELID_COLOR_HEX = "#DCAD94"
+EYEBROW_COLOR_HEX = "#2B201B"
+EYELASH_COLOR_HEX = "#16110F"
+
+MAX_AVATAR_BASE_BYTES = 3 * 1024 * 1024  # 3 MB hard ceiling
 
 # Reference mannequin dimensions (meters, Y-up, +Z front, floor at y=0.0, height=1.68m)
 REF_HEIGHT = 1.68
@@ -176,6 +185,36 @@ EAR_Z = -0.004
 EYE_X = 0.030
 EYE_Y = 1.576
 EYE_Z = 0.086
+EYE_BALL_Z = 0.0765
+EYE_BALL_RADIUS = 0.0118
+
+# Shared face_mesh angular parameterization (u in [0,1] left->right, v in [0,1] forehead->chin)
+# Chosen so eyes sit precisely at v ≈ 0.42 (y ≈ 1.576), mouth at v ≈ 0.72 (y ≈ 1.519).
+FACE_THETA_MIN = 0.70
+FACE_THETA_MAX = 2.59
+FACE_PHI_HALF = 1.28
+
+REQUIRED_AVATAR_MESH_NAMES: tuple[str, ...] = (
+    "body_mesh",
+    "face_mesh",
+    "head_back_mesh",
+    "eyes_sclera_mesh",
+    "eyes_iris_mesh",
+    "eyes_cornea_mesh",
+    "eyelids_mesh",
+    "eyebrows_mesh",
+    "eyelashes_mesh",
+)
+
+NON_SKIN_AVATAR_MESH_TOKENS: tuple[str, ...] = (
+    "eye",
+    "iris",
+    "cornea",
+    "sclera",
+    "brow",
+    "lash",
+    "eyelid",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -705,152 +744,746 @@ def build_arm_polyline(side: float) -> tuple[np.ndarray, np.ndarray]:
     return pts, radii
 
 
-def build_avatar_base() -> tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]], MeshPart, dict[str, tuple[np.ndarray, np.ndarray]], MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]:
-    """Build body_mesh (5 MorphTargets), face_mesh (front [0,1] UV + height morph), eyes_mesh."""
+def _encode_png_rgba(rgba: np.ndarray) -> bytes:
+    """Encode an (H, W, 4) uint8 numpy array into a valid PNG byte stream using stdlib zlib."""
+    height, width, channels = rgba.shape
+    assert channels == 4 and rgba.dtype == np.uint8
+
+    def chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+    raw_rows = np.concatenate(
+        [np.zeros((height, 1), dtype=np.uint8), rgba.reshape(height, width * 4)],
+        axis=1,
+    ).tobytes()
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(raw_rows, level=9)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def generate_iris_png(size: int = 256) -> bytes:
+    """Generate a realistic dark-brown iris + limbal ring + pupil procedural PNG texture."""
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float64)
+    cx = (size - 1) * 0.5
+    cy = (size - 1) * 0.5
+    nx = (xx - cx) / (size * 0.5)
+    ny = (yy - cy) / (size * 0.5)
+    r = np.sqrt(nx * nx + ny * ny)
+    angle = np.arctan2(ny, nx)
+
+    # Radial iris stroma fibers (deterministic multi-frequency angular waves)
+    fibers = (
+        0.5
+        + 0.24 * np.sin(angle * 34.0 + 1.8 * r)
+        + 0.14 * np.cos(angle * 61.0 - 4.2 * r)
+        + 0.08 * np.sin(angle * 107.0 + 7.5 * r)
+        + 0.04 * np.cos(angle * 19.0 + 0.5)
+    )
+    fibers = np.clip(fibers, 0.0, 1.0)
+
+    # Concentric color bands: pupil -> warm amber-brown collarette -> deep espresso -> dark limbal ring
+    pupil_mask = smoothstep(0.28, 0.34, r)  # 0 inside pupil, 1 outside
+    collarette = np.exp(-0.5 * ((r - 0.44) / 0.11) ** 2)
+    limbal = smoothstep(0.80, 0.96, r)
+
+    # Base espresso brown RGB (linear-feel sRGB values)
+    base_r = 76.0 + 58.0 * fibers * (0.45 + 0.55 * collarette)
+    base_g = 46.0 + 38.0 * fibers * (0.38 + 0.62 * collarette)
+    base_b = 28.0 + 20.0 * fibers * (0.32 + 0.68 * collarette)
+
+    # Deepen outer limbal ring for lifelike eye definition
+    base_r = base_r * (1.0 - 0.68 * limbal) + 24.0 * limbal
+    base_g = base_g * (1.0 - 0.70 * limbal) + 16.0 * limbal
+    base_b = base_b * (1.0 - 0.70 * limbal) + 12.0 * limbal
+
+    # Dark inner pupil
+    pupil_r = 12.0
+    pupil_g = 10.0
+    pupil_b = 11.0
+    out_r = pupil_r * (1.0 - pupil_mask) + base_r * pupil_mask
+    out_g = pupil_g * (1.0 - pupil_mask) + base_g * pupil_mask
+    out_b = pupil_b * (1.0 - pupil_mask) + base_b * pupil_mask
+
+    # Soft subtle upper-eyelid ambient shadow for depth
+    top_shadow = 1.0 - 0.24 * smoothstep(-0.1, -0.95, ny)
+    out_r *= top_shadow
+    out_g *= top_shadow
+    out_b *= top_shadow
+
+    # Crisp soft alpha edge right at iris circumference
+    alpha = (1.0 - smoothstep(0.95, 1.0, r)) * 255.0
+
+    rgba = np.stack(
+        [
+            np.clip(out_r, 0, 255).astype(np.uint8),
+            np.clip(out_g, 0, 255).astype(np.uint8),
+            np.clip(out_b, 0, 255).astype(np.uint8),
+            np.clip(alpha, 0, 255).astype(np.uint8),
+        ],
+        axis=-1,
+    )
+    return _encode_png_rgba(rgba)
+
+
+def _eval_face_point(u: float, v: float) -> tuple[float, float, float]:
+    """Evaluate anatomical front face position for normalized glTF UV (u, v) in [0,1].
+
+    u=0.5 midline, v=0.0 forehead top, v=0.42 eyes, v=0.57 nose tip, v=0.72 mouth, v=1.0 chin.
+    """
+    theta = FACE_THETA_MIN + v * (FACE_THETA_MAX - FACE_THETA_MIN)
+    phi = -FACE_PHI_HALF + u * (2.0 * FACE_PHI_HALF)
+    st = math.sin(theta)
+    ct = math.cos(theta)
+    sp = math.sin(phi)
+    cp = math.cos(phi)
+
+    # Smooth mandibular jawline taper toward chin
+    jaw_t = max(0.0, (v - 0.56) / 0.44)
+    jaw_taper = 1.0 - 0.25 * (jaw_t ** 1.48)
+    # Subtle temple inward plane near upper-outer corners
+    temple_flat = 1.0 - 0.032 * math.exp(-0.5 * ((v - 0.26) / 0.14) ** 2) * (abs(u - 0.5) * 2.0) ** 2
+
+    x = HEAD_RX * 1.005 * jaw_taper * temple_flat * st * sp
+    y = HEAD_CENTER_Y + HEAD_RY * 1.005 * ct
+    z = -0.002 + HEAD_RZ * 1.005 * st * cp
+
+    du = u - 0.5
+    au = abs(du)
+
+    # 1. Subtle forehead convexity & supraorbital brow ridge (v ≈ 0.345)
+    brow_arch_v = 0.338 + 0.018 * ((au - 0.14) / 0.12) ** 2
+    brow_ridge = (
+        math.exp(-0.5 * ((v - brow_arch_v) / 0.032) ** 2)
+        * math.exp(-0.5 * ((au - 0.15) / 0.105) ** 2)
+    )
+    glabella_dip = math.exp(-0.5 * (du / 0.04) ** 2) * math.exp(-0.5 * ((v - 0.365) / 0.032) ** 2)
+    z += 0.0036 * brow_ridge - 0.0014 * glabella_dip
+
+    # 2. Recessed eye sockets (orbital cavities centered at u=0.35 / 0.65, v=0.42)
+    # Deep enough that sclera/iris/cornea sit naturally inside without skin clipping.
+    for eu in (0.35, 0.65):
+        ed_u = (u - eu) / 0.056
+        ed_v = (v - 0.420) / 0.038
+        dist2 = ed_u * ed_u + ed_v * ed_v
+        socket_pit = math.exp(-0.5 * dist2 * 1.15)
+        orbital_rim = math.exp(-0.5 * ((math.sqrt(dist2) - 1.55) / 0.45) ** 2)
+        z -= 0.0128 * socket_pit
+        z += 0.0018 * orbital_rim
+
+    # 3. Nose bridge, dorsal profile, rounded nasal tip, alae wings & recessed nostrils
+    bridge_width = 0.036 + 0.020 * smoothstep(0.39, 0.565, np.array([v]))[0]
+    bridge_u = math.exp(-0.5 * (du / bridge_width) ** 2)
+    bridge_v_env = float(smoothstep(0.34, 0.44, np.array([v]))[0]) * float(1.0 - smoothstep(0.565, 0.625, np.array([v]))[0])
+    bridge_height = 0.0046 + 0.0068 * float(smoothstep(0.39, 0.56, np.array([v]))[0])
+    nose_tip = math.exp(-0.5 * (du / 0.044) ** 2) * math.exp(-0.5 * ((v - 0.570) / 0.038) ** 2)
+    z += bridge_height * bridge_u * bridge_v_env + 0.0054 * nose_tip
+
+    # Alae (nostril wings) & subtle recessed nostril openings (비공 음영)
+    for side in (-1.0, 1.0):
+        ala = math.exp(-0.5 * ((u - (0.5 + side * 0.052)) / 0.026) ** 2) * math.exp(-0.5 * ((v - 0.580) / 0.022) ** 2)
+        nostril = math.exp(-0.5 * ((u - (0.5 + side * 0.030)) / 0.015) ** 2) * math.exp(-0.5 * ((v - 0.602) / 0.014) ** 2)
+        z += 0.0052 * ala - 0.0050 * nostril
+        x += side * 0.0020 * ala
+
+    # Columella micro-ridge
+    columella = math.exp(-0.5 * (du / 0.012) ** 2) * math.exp(-0.5 * ((v - 0.598) / 0.018) ** 2)
+    z += 0.0018 * columella
+
+    # 4. Zygomatic cheekbones (광대뼈) & soft buccal hollow
+    for side in (-1.0, 1.0):
+        cheek_bone = math.exp(-0.5 * ((u - (0.5 + side * 0.205)) / 0.095) ** 2) * math.exp(-0.5 * ((v - 0.525) / 0.068) ** 2)
+        cheek_hollow = math.exp(-0.5 * ((u - (0.5 + side * 0.235)) / 0.085) ** 2) * math.exp(-0.5 * ((v - 0.675) / 0.085) ** 2)
+        z += 0.0046 * cheek_bone - 0.0022 * cheek_hollow
+        x += side * 0.0018 * cheek_bone
+
+    # 5. Philtrum groove (인중) & subtle philtral columns
+    philtrum_v = math.exp(-0.5 * ((v - 0.648) / 0.032) ** 2)
+    philtrum_groove = math.exp(-0.5 * (du / 0.012) ** 2) * philtrum_v
+    philtrum_col = (
+        math.exp(-0.5 * ((au - 0.022) / 0.009) ** 2) * philtrum_v
+    )
+    z += -0.0024 * philtrum_groove + 0.0013 * philtrum_col
+
+    # 6. Sculpted upper lip (Cupid's bow) + oral fissure + fuller lower lip centered at v ≈ 0.72
+    lip_env_u = math.exp(-0.5 * (du / 0.084) ** 2)
+    cupids_bow = 1.0 - 0.26 * math.exp(-0.5 * (du / 0.014) ** 2)
+    upper_lip = math.exp(-0.5 * ((v - 0.698) / 0.016) ** 2) * lip_env_u * cupids_bow
+    oral_fissure = math.exp(-0.5 * ((v - 0.719) / 0.0075) ** 2) * math.exp(-0.5 * (du / 0.095) ** 2)
+    lower_lip = math.exp(-0.5 * ((v - 0.740) / 0.020) ** 2) * math.exp(-0.5 * (du / 0.072) ** 2)
+    mouth_corners = (
+        math.exp(-0.5 * ((au - 0.096) / 0.016) ** 2)
+        * math.exp(-0.5 * ((v - 0.718) / 0.015) ** 2)
+    )
+    z += 0.0056 * upper_lip - 0.0026 * oral_fissure + 0.0070 * lower_lip - 0.0020 * mouth_corners
+
+    # 7. Labiomental fold (입술 아래 홈) & sculpted chin projection
+    labiomental = math.exp(-0.5 * ((v - 0.790) / 0.024) ** 2) * math.exp(-0.5 * (du / 0.068) ** 2)
+    chin_pad = math.exp(-0.5 * ((v - 0.875) / 0.052) ** 2) * math.exp(-0.5 * (du / 0.082) ** 2)
+    z += -0.0026 * labiomental + 0.0054 * chin_pad
+
+    return x, y, z
+
+
+def _make_ear(side: float) -> MeshPart:
+    """Build an anatomical outer ear (helix ridge, concha cup, earlobe) centered near EAR_X/Y/Z."""
+    parts: list[MeshPart] = []
+    # Main sculpted pinna base cup (flattened ellipsoid tucked slightly into cranium side)
+    pinna = make_uv_sphere(
+        (side * (EAR_X - 0.003), EAR_Y + 0.001, EAR_Z - 0.002),
+        (0.0095, 0.0255, 0.0155),
+        u_segs=16,
+        v_segs=12,
+    )
+    # Slightly push front side slightly outward for natural forward ear flare
+    p_pos = pinna.positions.copy()
+    back_flare = np.clip((-p_pos[:, 2] + EAR_Z) / 0.018, 0.0, 1.0)
+    p_pos[:, 0] += side * 0.0045 * back_flare
+    pinna.positions = p_pos
+    pinna.finalize_normals()
+    parts.append(pinna)
+
+    # Outer C-shaped helix rim wrapping around top, rear, and lower earlobe
+    angles = np.linspace(-0.55, 3.65, 20)
+    helix_pts = []
+    helix_radii = []
+    for i, ang in enumerate(angles):
+        t = i / (len(angles) - 1)
+        hz = EAR_Z + 0.002 - 0.0145 * math.cos(ang * 0.82 - 0.55)
+        hy = EAR_Y + 0.002 + 0.0255 * math.sin(ang * 0.82 - 0.55)
+        hx = side * (EAR_X + 0.0042 + 0.0032 * max(-math.cos(ang * 0.82 - 0.55), 0.0))
+        helix_pts.append([hx, hy, hz])
+        helix_radii.append(0.0032 + 0.0014 * math.sin(t * math.pi))
+    parts.append(make_tube(np.array(helix_pts, dtype=np.float64), np.array(helix_radii, dtype=np.float64), segs=10))
+
+    # Soft rounded earlobe aligned with acc_stud_01 attachment
+    parts.append(
+        make_uv_sphere(
+            (side * (EAR_X + 0.002), EAR_Y - 0.014, EAR_Z + 0.002),
+            (0.0075, 0.0105, 0.0090),
+            u_segs=14,
+            v_segs=10,
+        )
+    )
+    return combine_parts(parts)
+
+
+def _make_sculpted_hand(side: float) -> MeshPart:
+    """Build a sculpted palm + 5 relaxed tapered fingers attached seamlessly at wrist (y=0.805)."""
+    parts: list[MeshPart] = []
+    wrist = np.array([side * 0.267, 0.805, 0.022], dtype=np.float64)
+
+    # Flattened anatomical palm
+    palm_rings = [
+        make_ellipse_ring(wrist[0], 0.806, wrist[2], 0.023, 0.019, segs=16),
+        make_ellipse_ring(side * 0.270, 0.782, 0.025, 0.032, 0.016, segs=16),
+        make_ellipse_ring(side * 0.273, 0.752, 0.027, 0.037, 0.015, segs=16),
+        make_ellipse_ring(side * 0.273, 0.735, 0.027, 0.034, 0.013, segs=16),
+    ]
+    parts.append(make_loft(palm_rings, cap_bottom=True, cap_top=True))
+
+    # 4 fingers (index, middle, ring, pinky) in gentle natural relaxed curve
+    finger_specs = [
+        # (z_offset, x_offset, length, base_r)
+        (0.024, -0.004, 0.068, 0.0076),  # Index
+        (0.008, -0.001, 0.075, 0.0078),  # Middle
+        (-0.009, 0.001, 0.069, 0.0072),  # Ring
+        (-0.024, 0.002, 0.055, 0.0062),  # Pinky
+    ]
+    for z_off, x_off, length, base_r in finger_specs:
+        pts = np.array(
+            [
+                [side * (0.273 + x_off), 0.738, 0.027 + z_off],
+                [side * (0.272 + x_off * 0.6), 0.738 - length * 0.42, 0.027 + z_off * 1.02],
+                [side * (0.266 + x_off * 0.4), 0.738 - length * 0.78, 0.027 + z_off * 1.00],
+                [side * (0.260 + x_off * 0.3), 0.738 - length, 0.027 + z_off * 0.96],
+            ],
+            dtype=np.float64,
+        )
+        radii = np.array([base_r, base_r * 0.90, base_r * 0.80, base_r * 0.60], dtype=np.float64)
+        parts.append(make_tube(pts, radii, segs=8, cap_start=True, cap_end=True))
+
+    # Thumb angled softly forward/inward
+    thumb_pts = np.array(
+        [
+            [side * 0.268, 0.782, 0.039],
+            [side * 0.262, 0.760, 0.054],
+            [side * 0.256, 0.738, 0.062],
+            [side * 0.251, 0.722, 0.064],
+        ],
+        dtype=np.float64,
+    )
+    thumb_r = np.array([0.0108, 0.0092, 0.0080, 0.0062], dtype=np.float64)
+    parts.append(make_tube(thumb_pts, thumb_r, segs=8, cap_start=True, cap_end=True))
+    return combine_parts(parts)
+
+
+def _make_front_eye_cap(
+    center: tuple[float, float, float],
+    radius: float,
+    theta_max: float,
+    u_segs: int = 24,
+    v_segs: int = 12,
+    planar_uv: bool = False,
+) -> MeshPart:
+    """Create a spherical cap facing +Z centered at `center`. If planar_uv=True, maps disc to [0,1] UV."""
+    cx, cy, cz = center
+    rings: list[np.ndarray] = []
+    # Rings from outer rim (theta_max) toward front pole (+Z, theta -> 0)
+    thetas = np.linspace(theta_max, 0.004, v_segs + 1)
+    angles = np.linspace(0.0, 2.0 * math.pi, u_segs, endpoint=False)
+    for th in thetas:
+        st = math.sin(th)
+        ct = math.cos(th)
+        x = cx + radius * st * np.sin(angles)
+        y = cy + radius * st * np.cos(angles)
+        z = cz + radius * ct * np.ones_like(angles)
+        rings.append(np.column_stack([x, y, z]).astype(np.float32))
+
+    # Build with outward (+Z) winding and explicit planar UVs
+    num_rings = len(rings)
+    cols = u_segs + 1
+    pos_list: list[np.ndarray] = []
+    uv_list: list[np.ndarray] = []
+    max_r = max(radius * math.sin(theta_max), 1e-6)
+    for r_i, ring in enumerate(rings):
+        ring_ext = np.vstack([ring, ring[0:1]])
+        pos_list.append(ring_ext)
+        if planar_uv:
+            u_coord = 0.5 + (ring_ext[:, 0] - cx) / (2.0 * max_r)
+            v_coord = 0.5 - (ring_ext[:, 1] - cy) / (2.0 * max_r)
+            uv_list.append(np.column_stack([np.clip(u_coord, 0.0, 1.0), np.clip(v_coord, 0.0, 1.0)]).astype(np.float32))
+        else:
+            u_vals = np.linspace(0.0, 1.0, cols, dtype=np.float32)
+            v_vals = np.full(cols, r_i / max(num_rings - 1, 1), dtype=np.float32)
+            uv_list.append(np.column_stack([u_vals, v_vals]))
+
+    positions = np.vstack(pos_list).astype(np.float32)
+    uvs = np.vstack(uv_list).astype(np.float32)
+    tris: list[tuple[int, int, int]] = []
+    for r_i in range(num_rings - 1):
+        row0 = r_i * cols
+        row1 = (r_i + 1) * cols
+        for s in range(u_segs):
+            a = row0 + s
+            b = row0 + s + 1
+            c = row1 + s
+            d = row1 + s + 1
+            # CCW facing +Z as angle goes +Y -> +X -> -Y -> -X (clockwise in XY -> flip!)
+            tris.append((a, c, b))
+            tris.append((b, c, d))
+
+    # Pole cap
+    pole_idx = positions.shape[0]
+    positions = np.vstack([positions, np.array([[cx, cy, cz + radius]], dtype=np.float32)])
+    uvs = np.vstack([uvs, np.array([[0.5, 0.5]], dtype=np.float32)])
+    last_row = (num_rings - 1) * cols
+    for s in range(u_segs):
+        tris.append((last_row + s, pole_idx, last_row + s + 1))
+
+    part = MeshPart(positions=positions, indices=np.array(tris, dtype=np.uint32).reshape(-1), uvs=uvs)
+    part.finalize_normals()
+    return part
+
+
+def _build_eyelids_with_blink() -> tuple[MeshPart, np.ndarray]:
+    """Build upper & lower sculpted almond eyelids around both eyes and compute morph_blink delta."""
+    parts: list[MeshPart] = []
+    blink_deltas: list[np.ndarray] = []
+
+    r_outer = EYE_BALL_RADIUS + 0.00160
+    u_segs = 24
+    v_segs = 6
+
+    for side in (-1.0, 1.0):
+        cx = side * EYE_X
+        cy = EYE_Y
+        cz = EYE_BALL_Z
+
+        # Upper lid: open arch -> swept down to close smoothly over pupil for morph_blink
+        u_vals = np.linspace(-1.0, 1.0, u_segs + 1)
+        for is_upper in (True, False):
+            # Parameterize angular height from outer socket edge toward eyelid margin
+            open_pos: list[list[float]] = []
+            closed_pos: list[list[float]] = []
+            uv_list: list[list[float]] = []
+            tris: list[tuple[int, int, int]] = []
+            cols = u_segs + 1
+
+            for vi in range(v_segs + 1):
+                vt = vi / v_segs  # 0 = socket brow/cheek root, 1 = lid margin
+                for ui, un in enumerate(u_vals):
+                    # Horizontal eye azimuth around eyeball center (-0.88 .. +0.88 rad)
+                    ang_x = un * 0.92
+                    arch = max(0.0, 1.0 - un * un)
+                    # Slight natural upward outer-corner tilt
+                    corner_tilt = 0.055 * (un * side)
+
+                    if is_upper:
+                        y_root = 0.86
+                        y_open_margin = 0.44 * (arch ** 0.72) + corner_tilt - 0.08 * (1.0 - arch)
+                        y_closed_margin = -0.18 * (arch ** 0.85) + corner_tilt - 0.08 * (1.0 - arch)
+                    else:
+                        y_root = -0.78
+                        y_open_margin = -0.34 * (arch ** 0.78) + corner_tilt - 0.04 * (1.0 - arch)
+                        y_closed_margin = -0.19 * (arch ** 0.85) + corner_tilt - 0.04 * (1.0 - arch)
+
+                    ang_y_open = y_root + (y_open_margin - y_root) * vt
+                    ang_y_closed = y_root + (y_closed_margin - y_root) * vt
+
+                    # Slightly thicker outer lid roll near the margin
+                    rad = r_outer + 0.0007 * (1.0 - vt) + (0.0003 if is_upper else 0.0001)
+                    for target_list, ay in ((open_pos, ang_y_open), (closed_pos, ang_y_closed)):
+                        cos_y = math.cos(ay)
+                        sin_y = math.sin(ay)
+                        cos_x = math.cos(ang_x)
+                        sin_x = math.sin(ang_x)
+                        px = cx + rad * cos_y * sin_x
+                        py = cy + rad * sin_y
+                        pz = cz + rad * cos_y * cos_x
+                        target_list.append([px, py, pz])
+                    uv_list.append([(un + 1.0) * 0.5, vt])
+
+            for vi in range(v_segs):
+                for ui in range(u_segs):
+                    a = vi * cols + ui
+                    b = a + 1
+                    c = (vi + 1) * cols + ui
+                    d = c + 1
+                    if is_upper:
+                        # vt goes downward (-Y), un rightward (+X)
+                        tris.append((a, c, b))
+                        tris.append((b, c, d))
+                    else:
+                        # vt goes upward (+Y), un rightward (+X)
+                        tris.append((a, b, c))
+                        tris.append((b, d, c))
+
+            open_arr = np.array(open_pos, dtype=np.float32)
+            closed_arr = np.array(closed_pos, dtype=np.float32)
+            idx_arr = np.array(tris, dtype=np.uint32).reshape(-1)
+            part = MeshPart(positions=open_arr, indices=idx_arr, uvs=np.array(uv_list, dtype=np.float32))
+            part.finalize_normals()
+            parts.append(part)
+            blink_deltas.append((closed_arr - open_arr).astype(np.float32))
+
+    combined = combine_parts(parts)
+    blink_pos_delta = np.vstack(blink_deltas).astype(np.float32)
+    return combined, blink_pos_delta
+
+
+def _build_eyebrows() -> MeshPart:
+    """Build natural soft arched eyebrows sitting right along the face_mesh supraorbital ridge."""
+    parts: list[MeshPart] = []
+    for side in (-1.0, 1.0):
+        # u spans from inner brow (near midline) to outer tail
+        ts = np.linspace(0.0, 1.0, 14)
+        pts = []
+        radii = []
+        for t in ts:
+            u = 0.5 + side * (0.068 + t * 0.165)
+            # Soft natural Korean/editorial gentle arch peaking around t=0.64
+            arch = math.sin(min(t / 0.72, 1.0) * math.pi * 0.5) if t < 0.72 else math.cos((t - 0.72) / 0.28 * math.pi * 0.42)
+            v = 0.352 - 0.028 * arch + 0.012 * (t ** 2)
+            fx, fy, fz = _eval_face_point(u, v)
+            pts.append([fx, fy, fz + 0.0014])
+            # Slightly fuller inner head, gently tapering tail
+            r = 0.0033 * (1.0 - 0.58 * (t ** 1.45)) * (0.86 + 0.14 * math.sin(t * math.pi))
+            radii.append(max(r, 0.0012))
+        parts.append(make_tube(np.array(pts, dtype=np.float64), np.array(radii, dtype=np.float64), segs=10, scale_x=0.68, scale_z=1.18))
+    return combine_parts(parts)
+
+
+def _build_eyelashes() -> MeshPart:
+    """Build natural curved upper lash band, delicate wispy lashes, and subtle lower outer lash rim."""
+    parts: list[MeshPart] = []
+    r_lid = EYE_BALL_RADIUS + 0.00190
+
+    for side in (-1.0, 1.0):
+        cx = side * EYE_X
+        cy = EYE_Y
+        cz = EYE_BALL_Z
+
+        # Upper lash band following the exact open upper eyelid margin
+        u_band = np.linspace(-0.88, 0.88, 16)
+        pts = []
+        radii = []
+        for un in u_band:
+            ang_x = un * 0.92
+            arch = max(0.0, 1.0 - un * un)
+            corner_tilt = 0.055 * (un * side)
+            ay = 0.45 * (arch ** 0.72) + corner_tilt - 0.07 * (1.0 - arch)
+            px = cx + r_lid * math.cos(ay) * math.sin(ang_x)
+            py = cy + r_lid * math.sin(ay)
+            pz = cz + r_lid * math.cos(ay) * math.cos(ang_x) + 0.0005
+            pts.append([px, py, pz])
+            # Thicker toward outer corner for subtle eyeliner/lash definition
+            outer_boost = 0.75 + 0.45 * smoothstep(-0.2, 0.8, np.array([un * side]))[0]
+            radii.append(0.00115 * outer_boost)
+        parts.append(make_tube(np.array(pts, dtype=np.float64), np.array(radii, dtype=np.float64), segs=8))
+
+        # Individual wispy curled upper eyelashes
+        for t in np.linspace(-0.62, 0.84, 9):
+            ang_x = t * 0.92
+            arch = max(0.0, 1.0 - t * t)
+            corner_tilt = 0.055 * (t * side)
+            ay = 0.45 * (arch ** 0.72) + corner_tilt - 0.07 * (1.0 - arch)
+            bx = cx + r_lid * math.cos(ay) * math.sin(ang_x)
+            by = cy + r_lid * math.sin(ay)
+            bz = cz + r_lid * math.cos(ay) * math.cos(ang_x) + 0.0006
+            lash_len = 0.0028 + 0.0019 * float(smoothstep(-0.4, 0.85, np.array([t * side]))[0])
+            lash_pts = np.array(
+                [
+                    [bx, by, bz],
+                    [bx + side * 0.0012 * (0.4 + 0.6 * max(t * side, 0.0)), by + lash_len * 0.48, bz + lash_len * 0.72],
+                    [bx + side * 0.0020 * (0.4 + 0.6 * max(t * side, 0.0)), by + lash_len * 1.02, bz + lash_len * 0.96],
+                ],
+                dtype=np.float64,
+            )
+            parts.append(make_tube(lash_pts, np.array([0.00065, 0.00042, 0.00018], dtype=np.float64), segs=6))
+
+        # Delicate subtle lower lash rim (outer two-thirds)
+        u_low = np.linspace(-0.35, 0.82, 10)
+        low_pts = []
+        low_radii = []
+        for un_raw in u_low:
+            un = un_raw * side
+            ang_x = un * 0.92
+            arch = max(0.0, 1.0 - un * un)
+            corner_tilt = 0.055 * (un * side)
+            ay = -0.34 * (arch ** 0.78) + corner_tilt - 0.04 * (1.0 - arch)
+            px = cx + r_lid * math.cos(ay) * math.sin(ang_x)
+            py = cy + r_lid * math.sin(ay)
+            pz = cz + r_lid * math.cos(ay) * math.cos(ang_x) + 0.0003
+            low_pts.append([px, py, pz])
+            low_radii.append(0.00065)
+        parts.append(make_tube(np.array(low_pts, dtype=np.float64), np.array(low_radii, dtype=np.float64), segs=6))
+
+    return combine_parts(parts)
+
+
+def _build_head_back_mesh() -> MeshPart:
+    """Build cranium back/sides/crown/chin-under + anatomical ears with continuous [0,1] UV."""
+    parts: list[MeshPart] = []
+
+    # Main back/side cranium spanning seamlessly around behind face_mesh (phi in [1.22, 2*pi - 1.22])
+    v_segs = 28
+    u_segs = 44
+    thetas = np.linspace(0.015, math.pi - 0.015, v_segs + 1)
+    # Continuous wrap: right temple (+1.20) -> back (pi) -> left temple (2*pi - 1.20)
+    phi_start = FACE_PHI_HALF - 0.08
+    phi_end = 2.0 * math.pi - (FACE_PHI_HALF - 0.08)
+    phis = np.linspace(phi_start, phi_end, u_segs + 1)
+
+    pos_list: list[list[float]] = []
+    uv_list: list[list[float]] = []
+    tris: list[tuple[int, int, int]] = []
+    cols = u_segs + 1
+
+    for vi, theta in enumerate(thetas):
+        v = vi / v_segs
+        st = math.sin(theta)
+        ct = math.cos(theta)
+        for ui, phi in enumerate(phis):
+            u = ui / u_segs
+            # Slight occipital fullness at rear of skull & smooth nape taper
+            occiput = 0.006 * math.exp(-0.5 * ((phi - math.pi) / 0.85) ** 2) * math.exp(-0.5 * ((v - 0.42) / 0.22) ** 2)
+            x = (HEAD_RX * 0.996) * st * math.sin(phi)
+            y = HEAD_CENTER_Y + (HEAD_RY * 0.996) * ct
+            z = -0.003 + (HEAD_RZ * 0.996 + occiput) * st * math.cos(phi)
+            pos_list.append([x, y, z])
+            uv_list.append([u, v])
+
+    for vi in range(v_segs):
+        for ui in range(u_segs):
+            a = vi * cols + ui
+            b = a + 1
+            c = (vi + 1) * cols + ui
+            d = c + 1
+            tris.append((a, c, b))
+            tris.append((b, c, d))
+
+    back_shell = MeshPart(
+        positions=np.array(pos_list, dtype=np.float32),
+        indices=np.array(tris, dtype=np.uint32).reshape(-1),
+        uvs=np.array(uv_list, dtype=np.float32),
+    )
+    back_shell.finalize_normals()
+    parts.append(back_shell)
+
+    # Full rounded skull crown (above forehead hairline) with continuous polar UV
+    skull_top = make_uv_sphere(
+        (0.0, HEAD_CENTER_Y, -0.003),
+        (HEAD_RX * 0.994, HEAD_RY * 0.994, HEAD_RZ * 0.994),
+        u_segs=36,
+        v_segs=12,
+        theta_min=0.0,
+        theta_max=FACE_THETA_MIN + 0.14,
+    )
+    parts.append(skull_top)
+
+    # Smooth underside / submental jaw blend into neck
+    skull_chin_under = make_uv_sphere(
+        (0.0, HEAD_CENTER_Y - 0.008, -0.006),
+        (HEAD_RX * 0.90, HEAD_RY * 0.88, HEAD_RZ * 0.88),
+        u_segs=28,
+        v_segs=10,
+        theta_min=2.18,
+        theta_max=math.pi,
+    )
+    parts.append(skull_chin_under)
+
+    # Sculpted anatomical left & right ears
+    for side in (-1.0, 1.0):
+        parts.append(_make_ear(side))
+
+    return combine_parts(parts)
+
+
+@dataclass
+class AvatarBaseBundle:
+    body: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    face: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    head_back: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    eyes_sclera: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    eyes_iris: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    eyes_cornea: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    eyelids: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]], tuple[np.ndarray, np.ndarray]]
+    eyebrows: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    eyelashes: tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarray]]]
+    iris_png: bytes
+
+
+def build_avatar_base() -> AvatarBaseBundle:
+    """Build high-density anatomical digital human avatar bundle for avatar_base.glb."""
     body_parts: list[MeshPart] = []
 
-    # 1. Torso & neck
-    y_vals = np.linspace(0.76, 1.495, 28)
+    # 1. High-resolution sculpted torso & neck (clavicles, sternal notch, trapezius, hourglass curve)
+    y_vals = np.linspace(0.76, 1.498, 44)
     prof = interp_profile(y_vals, TORSO_KEYFRAMES)
-    torso_rings = [
-        make_ellipse_ring(
+    torso_segs = 48
+    t_ring = np.linspace(0.0, 2.0 * math.pi, torso_segs, endpoint=False)
+    torso_rings: list[np.ndarray] = []
+    for y, row in zip(y_vals, prof):
+        ring = make_ellipse_ring(
             0.0,
             float(y),
             float(row[2]),
             float(row[0]),
             float(row[1]),
-            segs=36,
+            segs=torso_segs,
             bust_bulge=float(row[3]),
             front_bulge=float(row[4]),
             back_indent=float(row[5]),
-        )
-        for y, row in zip(y_vals, prof)
-    ]
+        ).astype(np.float64)
+
+        cos_t = np.cos(t_ring)
+        sin_t = np.sin(t_ring)
+        abs_x = np.abs(ring[:, 0])
+
+        # Collarbone (clavicle) gentle ridges at y ≈ 1.365
+        clav_y = float(np.exp(-0.5 * ((y - 1.365) / 0.015) ** 2))
+        if clav_y > 0.02:
+            clav_x = np.exp(-0.5 * ((abs_x - 0.072) / 0.044) ** 2)
+            ring[:, 2] += 0.0042 * clav_y * clav_x * np.maximum(cos_t, 0.0) ** 2
+            # Subtle sternal notch hollow between clavicles
+            notch_x = np.exp(-0.5 * (ring[:, 0] / 0.020) ** 2)
+            ring[:, 2] -= 0.0038 * clav_y * notch_x * np.maximum(cos_t, 0.0) ** 3
+
+        # Smooth trapezius slope connecting neck base (y=1.41) cleanly out to shoulders (y=1.35)
+        trap_y = float(np.exp(-0.5 * ((y - 1.395) / 0.026) ** 2))
+        if trap_y > 0.02:
+            trap_lat = np.abs(sin_t) ** 1.8
+            ring[:, 1] += 0.0045 * trap_y * trap_lat
+
+        # Subtle sternum valley between bust lobes
+        stern_y = float(np.exp(-0.5 * ((y - 1.24) / 0.055) ** 2))
+        if stern_y > 0.02:
+            stern_x = np.exp(-0.5 * (ring[:, 0] / 0.026) ** 2)
+            ring[:, 2] -= 0.0055 * stern_y * stern_x * np.maximum(cos_t, 0.0) ** 3
+
+        # Gentle gluteal fullness & spinal groove on posterior torso
+        glute_y = float(np.exp(-0.5 * ((y - 0.86) / 0.055) ** 2))
+        if glute_y > 0.02:
+            lobe_back = np.exp(-0.5 * ((np.abs(ring[:, 0]) - 0.068) / 0.045) ** 2)
+            ring[:, 2] -= 0.011 * glute_y * lobe_back * np.maximum(-cos_t, 0.0) ** 2
+        spine_y = float(smoothstep(0.92, 1.04, np.array([y]))[0]) * float(1.0 - smoothstep(1.30, 1.38, np.array([y]))[0])
+        if spine_y > 0.02:
+            spine_x = np.exp(-0.5 * (ring[:, 0] / 0.022) ** 2)
+            ring[:, 2] += 0.0042 * spine_y * spine_x * np.maximum(-cos_t, 0.0) ** 3
+
+        torso_rings.append(ring.astype(np.float32))
     body_parts.append(make_loft(torso_rings, cap_bottom=True, cap_top=True))
 
-    # 2. Legs & feet
-    leg_ys = np.linspace(0.065, 0.840, 18)
+    # 2. High-resolution sculpted legs (patella, calf gastrocnemius, achilles, ankle malleolus) & feet
+    leg_ys = np.linspace(0.065, 0.840, 28)
     leg_prof = interp_profile(leg_ys, LEG_KEYFRAMES)
+    leg_segs = 28
+    t_leg = np.linspace(0.0, 2.0 * math.pi, leg_segs, endpoint=False)
+    cos_l = np.cos(t_leg)
+    sin_l = np.sin(t_leg)
     for side in (-1.0, 1.0):
-        rings = [
-            make_ellipse_ring(side * float(row[0]), float(y), float(row[1]), float(row[2]), float(row[3]), segs=22)
-            for y, row in zip(leg_ys, leg_prof)
-        ]
+        rings: list[np.ndarray] = []
+        for y, row in zip(leg_ys, leg_prof):
+            ring = make_ellipse_ring(
+                side * float(row[0]),
+                float(y),
+                float(row[1]),
+                float(row[2]),
+                float(row[3]),
+                segs=leg_segs,
+            ).astype(np.float64)
+            # Subtle knee patella highlight
+            knee_w = float(np.exp(-0.5 * ((y - 0.458) / 0.032) ** 2))
+            if knee_w > 0.02:
+                ring[:, 2] += 0.0042 * knee_w * np.maximum(cos_l, 0.0) ** 3
+            # Sculpted calf gastrocnemius curve (posterior bulge)
+            calf_w = float(np.exp(-0.5 * ((y - 0.305) / 0.060) ** 2))
+            if calf_w > 0.02:
+                ring[:, 2] -= 0.0075 * calf_w * np.maximum(-cos_l, 0.0) ** 2
+            # Subtle ankle malleolus contour
+            ankle_w = float(np.exp(-0.5 * ((y - 0.088) / 0.018) ** 2))
+            if ankle_w > 0.02:
+                ring[:, 0] += side * 0.0030 * ankle_w * (np.abs(sin_l) ** 2) * np.sign(sin_l * side)
+            rings.append(ring.astype(np.float32))
         body_parts.append(make_loft(rings, cap_bottom=True, cap_top=True))
 
-        # Stylized foot resting cleanly at y=0.0
+        # Sculpted foot resting flat at y=0.0 (heel, medial arch lift, instep, rounded forefoot)
         foot_rings = [
-            make_ellipse_ring(side * 0.078, 0.000, 0.036, 0.039, 0.098, segs=20, front_bulge=0.012),
-            make_ellipse_ring(side * 0.078, 0.022, 0.034, 0.041, 0.100, segs=20, front_bulge=0.010),
-            make_ellipse_ring(side * 0.078, 0.048, 0.018, 0.039, 0.082, segs=20),
-            make_ellipse_ring(side * 0.078, 0.072, -0.004, 0.036, 0.044, segs=20),
+            make_ellipse_ring(side * 0.078, 0.000, 0.036, 0.038, 0.098, segs=24, front_bulge=0.013),
+            make_ellipse_ring(side * 0.078, 0.018, 0.035, 0.041, 0.100, segs=24, front_bulge=0.011),
+            make_ellipse_ring(side * 0.078, 0.040, 0.024, 0.039, 0.088, segs=24, front_bulge=0.006),
+            make_ellipse_ring(side * 0.078, 0.058, 0.009, 0.037, 0.062, segs=24),
+            make_ellipse_ring(side * 0.078, 0.074, -0.005, 0.036, 0.042, segs=24),
         ]
         body_parts.append(make_loft(foot_rings, cap_bottom=True, cap_top=True))
 
-    # 3. Arms + shoulder deltoid caps
+    # 3. Arms + shoulder deltoid caps + sculpted hands with 5 fingers
     for side in (-1.0, 1.0):
         pts, radii = build_arm_polyline(side)
-        body_parts.append(make_tube(pts, radii, segs=18, cap_start=True, cap_end=True))
-        body_parts.append(make_uv_sphere((side * 0.172, 1.345, -0.006), (0.052, 0.050, 0.049), u_segs=16, v_segs=10))
-
-    # 4. Cranium (back/top/sides — leaves front face region cleanly open for face_mesh)
-    # phi=0 is +Z, so front face spans phi in [-1.22, +1.22] (~±70°). Cranium spans [1.18, 2*pi-1.18]
-    # Plus full upper cap above theta=0.80 (~forehead hairline)
-    cranium_back = make_uv_sphere(
-        (0.0, HEAD_CENTER_Y, -0.003),
-        (HEAD_RX, HEAD_RY, HEAD_RZ),
-        u_segs=26,
-        v_segs=18,
-        theta_min=0.0,
-        theta_max=math.pi,
-        phi_min=1.18,
-        phi_max=2.0 * math.pi - 1.18,
-        closed_phi=False,
-    )
-    body_parts.append(cranium_back)
-
-    # Full rounded skull crown & underside blend
-    skull_top = make_uv_sphere(
-        (0.0, HEAD_CENTER_Y, -0.003),
-        (HEAD_RX * 0.995, HEAD_RY * 0.995, HEAD_RZ * 0.995),
-        u_segs=28,
-        v_segs=10,
-        theta_min=0.0,
-        theta_max=0.92,
-    )
-    body_parts.append(skull_top)
-
-    skull_chin_under = make_uv_sphere(
-        (0.0, HEAD_CENTER_Y - 0.008, -0.006),
-        (HEAD_RX * 0.90, HEAD_RY * 0.88, HEAD_RZ * 0.88),
-        u_segs=24,
-        v_segs=8,
-        theta_min=2.20,
-        theta_max=math.pi,
-    )
-    body_parts.append(skull_chin_under)
-
-    # Subtle ears
-    for side in (-1.0, 1.0):
-        body_parts.append(
-            make_uv_sphere((side * EAR_X, EAR_Y, EAR_Z), (0.011, 0.024, 0.016), u_segs=12, v_segs=10)
-        )
+        # Arm sweeps smoothly from shoulder to wrist (pts[:7]); sculpted hand continues past wrist
+        body_parts.append(make_tube(pts[:7], radii[:7], segs=22, cap_start=True, cap_end=True))
+        body_parts.append(make_uv_sphere((side * 0.172, 1.345, -0.006), (0.052, 0.050, 0.049), u_segs=20, v_segs=14))
+        body_parts.append(_make_sculpted_hand(side))
 
     body_ref = combine_parts(body_parts)
     body_base, body_targets = build_morphed_mesh(body_ref, is_head_attachment=False)
 
-    # 5. Separate front face_mesh with crisp glTF [0,1] UV mapping (origin = upper-left: forehead v=0, chin v=1)
-    u_segs = 32
-    v_segs = 28
+    # 4. Separate anatomical front face_mesh with normalized [0,1] UV (v=0 top, v≈0.42 eyes, v≈0.72 mouth, v=1 chin)
+    u_segs = 52
+    v_segs = 44
     u_vals = np.linspace(0.0, 1.0, u_segs + 1)
-    v_vals = np.linspace(0.0, 1.0, v_segs + 1)  # 0 = top/forehead, 1 = bottom/chin
+    v_vals = np.linspace(0.0, 1.0, v_segs + 1)
 
     face_pos: list[list[float]] = []
     face_uv: list[list[float]] = []
     face_tris: list[tuple[int, int, int]] = []
 
-    for vi, v in enumerate(v_vals):
-        # Vertical polar angle from forehead (0.72 rad) to chin (2.56 rad)
-        theta = 0.72 + v * (2.56 - 0.72)
-        st = math.sin(theta)
-        ct = math.cos(theta)
-        # Subtle chin taper near bottom
-        jaw_taper = 1.0 - 0.24 * max(0.0, (v - 0.62) / 0.38) ** 1.5
-        for ui, u in enumerate(u_vals):
-            # Horizontal azimuth from -1.24 rad (avatar's right / viewer's left) to +1.24 rad
-            phi = -1.24 + u * 2.48
-            sp = math.sin(phi)
-            cp = math.cos(phi)
-
-            x = HEAD_RX * 1.004 * jaw_taper * st * sp
-            y = HEAD_CENTER_Y + HEAD_RY * 1.004 * ct
-            z = -0.002 + HEAD_RZ * 1.004 * st * cp
-
-            # Sculpt gentle facial features for natural lighting & makeup placement
-            # Nose bridge & tip centered at u=0.5, v in [0.34, 0.60]
-            nose_u = math.exp(-0.5 * ((u - 0.5) / 0.065) ** 2)
-            nose_v = math.exp(-0.5 * ((v - 0.52) / 0.11) ** 2)
-            nose_tip = math.exp(-0.5 * ((u - 0.5) / 0.055) ** 2) * math.exp(-0.5 * ((v - 0.57) / 0.05) ** 2)
-            z += 0.011 * nose_u * nose_v + 0.008 * nose_tip
-
-            # Soft cheek apples at u=0.31 / 0.69, v=0.56
-            cheek_l = math.exp(-0.5 * ((u - 0.68) / 0.10) ** 2) * math.exp(-0.5 * ((v - 0.56) / 0.09) ** 2)
-            cheek_r = math.exp(-0.5 * ((u - 0.32) / 0.10) ** 2) * math.exp(-0.5 * ((v - 0.56) / 0.09) ** 2)
-            z += 0.004 * (cheek_l + cheek_r)
-
-            # Subtle eye socket recess at u=0.36 / 0.64, v=0.38
-            eye_l = math.exp(-0.5 * ((u - 0.64) / 0.065) ** 2) * math.exp(-0.5 * ((v - 0.38) / 0.055) ** 2)
-            eye_r = math.exp(-0.5 * ((u - 0.36) / 0.065) ** 2) * math.exp(-0.5 * ((v - 0.38) / 0.055) ** 2)
-            z -= 0.004 * (eye_l + eye_r)
-
-            # Gentle upper & lower lip contour at u=0.5, v=0.73
-            lip_w = math.exp(-0.5 * ((u - 0.5) / 0.095) ** 2)
-            lip_u = math.exp(-0.5 * ((v - 0.715) / 0.024) ** 2)
-            lip_d = math.exp(-0.5 * ((v - 0.750) / 0.028) ** 2)
-            z += 0.0045 * lip_w * (lip_u + lip_d)
-
-            face_pos.append([x, y, z])
-            face_uv.append([u, v])
+    for v in v_vals:
+        for u in u_vals:
+            fx, fy, fz = _eval_face_point(float(u), float(v))
+            face_pos.append([fx, fy, fz])
+            face_uv.append([float(u), float(v)])
 
     cols = u_segs + 1
     for vi in range(v_segs):
@@ -859,7 +1492,6 @@ def build_avatar_base() -> tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarra
             b = a + 1
             c = (vi + 1) * cols + ui
             d = c + 1
-            # v increases downward (-Y), u increases rightward (+X), so CCW facing +Z is (a, c, b) and (b, c, d)
             face_tris.append((a, c, b))
             face_tris.append((b, c, d))
 
@@ -871,15 +1503,51 @@ def build_avatar_base() -> tuple[MeshPart, dict[str, tuple[np.ndarray, np.ndarra
     face_ref.finalize_normals()
     face_base, face_targets = build_morphed_mesh(face_ref, is_head_attachment=True)
 
-    # 6. Stylized subtle eyes
-    eye_parts = [
-        make_uv_sphere((-EYE_X, EYE_Y, EYE_Z), (0.011, 0.0085, 0.006), u_segs=14, v_segs=10),
-        make_uv_sphere((EYE_X, EYE_Y, EYE_Z), (0.011, 0.0085, 0.006), u_segs=14, v_segs=10),
-    ]
-    eyes_ref = combine_parts(eye_parts)
-    eyes_base, eyes_targets = build_morphed_mesh(eyes_ref, is_head_attachment=True)
+    # 5. Separate head_back_mesh (cranium sides/back/crown/underside + sculpted ears, continuous UV)
+    head_back_ref = _build_head_back_mesh()
+    head_back_base, head_back_targets = build_morphed_mesh(head_back_ref, is_head_attachment=True)
 
-    return body_base, body_targets, face_base, face_targets, eyes_base, eyes_targets
+    # 6. Layered realistic eyes: sclera, dark-brown iris (with embedded PNG texture), glossy cornea
+    sclera_parts = [
+        make_uv_sphere((-EYE_X, EYE_Y, EYE_BALL_Z), (EYE_BALL_RADIUS, EYE_BALL_RADIUS * 0.985, EYE_BALL_RADIUS), u_segs=24, v_segs=16),
+        make_uv_sphere((EYE_X, EYE_Y, EYE_BALL_Z), (EYE_BALL_RADIUS, EYE_BALL_RADIUS * 0.985, EYE_BALL_RADIUS), u_segs=24, v_segs=16),
+    ]
+    sclera_base, sclera_targets = build_morphed_mesh(combine_parts(sclera_parts), is_head_attachment=True)
+
+    iris_parts = [
+        _make_front_eye_cap((-EYE_X, EYE_Y, EYE_BALL_Z), EYE_BALL_RADIUS + 0.00028, theta_max=0.56, u_segs=24, v_segs=10, planar_uv=True),
+        _make_front_eye_cap((EYE_X, EYE_Y, EYE_BALL_Z), EYE_BALL_RADIUS + 0.00028, theta_max=0.56, u_segs=24, v_segs=10, planar_uv=True),
+    ]
+    iris_base, iris_targets = build_morphed_mesh(combine_parts(iris_parts), is_head_attachment=True)
+
+    cornea_parts = [
+        _make_front_eye_cap((-EYE_X, EYE_Y, EYE_BALL_Z), EYE_BALL_RADIUS + 0.00088, theta_max=0.72, u_segs=24, v_segs=10, planar_uv=False),
+        _make_front_eye_cap((EYE_X, EYE_Y, EYE_BALL_Z), EYE_BALL_RADIUS + 0.00088, theta_max=0.72, u_segs=24, v_segs=10, planar_uv=False),
+    ]
+    cornea_base, cornea_targets = build_morphed_mesh(combine_parts(cornea_parts), is_head_attachment=True)
+
+    # 7. Eyelids with morph_blink target
+    eyelids_ref, blink_pos_delta = _build_eyelids_with_blink()
+    eyelids_base, eyelids_targets = build_morphed_mesh(eyelids_ref, is_head_attachment=True)
+    blink_normals = compute_vertex_normals(eyelids_base.positions + blink_pos_delta, eyelids_base.indices)
+    blink_norm_delta = (blink_normals - eyelids_base.finalize_normals()).astype(np.float32)
+
+    # 8. Natural arched eyebrows & wispy eyelashes
+    brows_base, brows_targets = build_morphed_mesh(_build_eyebrows(), is_head_attachment=True)
+    lashes_base, lashes_targets = build_morphed_mesh(_build_eyelashes(), is_head_attachment=True)
+
+    return AvatarBaseBundle(
+        body=(body_base, body_targets),
+        face=(face_base, face_targets),
+        head_back=(head_back_base, head_back_targets),
+        eyes_sclera=(sclera_base, sclera_targets),
+        eyes_iris=(iris_base, iris_targets),
+        eyes_cornea=(cornea_base, cornea_targets),
+        eyelids=(eyelids_base, eyelids_targets, (blink_pos_delta, blink_norm_delta)),
+        eyebrows=(brows_base, brows_targets),
+        eyelashes=(lashes_base, lashes_targets),
+        iris_png=generate_iris_png(256),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1332,7 +2000,11 @@ class NodeSpec:
     roughness: float
     metalness: float
     morph_targets: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+    extra_morph_targets: dict[str, tuple[np.ndarray, np.ndarray, float]] | None = None
     double_sided: bool = False
+    base_color_alpha: float = 1.0
+    alpha_mode: str | None = None
+    embedded_png_bytes: bytes | None = None
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -1342,6 +2014,9 @@ def write_glb(output_path: Path, nodes: list[NodeSpec], generator_label: str = "
     buffer_views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
     materials: list[dict[str, Any]] = []
+    images: list[dict[str, Any]] = []
+    samplers: list[dict[str, Any]] = []
+    textures: list[dict[str, Any]] = []
     meshes: list[dict[str, Any]] = []
     gltf_nodes: list[dict[str, Any]] = []
 
@@ -1408,17 +2083,45 @@ def write_glb(output_path: Path, nodes: list[NodeSpec], generator_label: str = "
             attributes["TEXCOORD_0"] = add_accessor(uvs, "VEC2", COMPONENT_FLOAT, ARRAY_BUFFER, include_minmax=True)
 
         mat_idx = len(materials)
-        materials.append(
-            {
-                "name": f"{spec.name}_mat",
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": hex_to_linear_rgba(spec.base_color_hex, 1.0),
-                    "metallicFactor": float(spec.metalness),
-                    "roughnessFactor": float(spec.roughness),
-                },
-                "doubleSided": spec.double_sided,
-            }
-        )
+        pbr_def: dict[str, Any] = {
+            "baseColorFactor": hex_to_linear_rgba(spec.base_color_hex, float(spec.base_color_alpha)),
+            "metallicFactor": float(spec.metalness),
+            "roughnessFactor": float(spec.roughness),
+        }
+        if spec.embedded_png_bytes is not None:
+            img_bv_idx = append_bytes(spec.embedded_png_bytes, target=None)
+            img_idx = len(images)
+            images.append(
+                {
+                    "bufferView": img_bv_idx,
+                    "mimeType": "image/png",
+                    "name": f"{spec.name}_tex",
+                }
+            )
+            if not samplers:
+                samplers.append(
+                    {
+                        "magFilter": 9729,  # LINEAR
+                        "minFilter": 9987,  # LINEAR_MIPMAP_LINEAR
+                        "wrapS": 33071,     # CLAMP_TO_EDGE
+                        "wrapT": 33071,     # CLAMP_TO_EDGE
+                    }
+                )
+            tex_idx = len(textures)
+            textures.append({"sampler": 0, "source": img_idx})
+            pbr_def["baseColorTexture"] = {"index": tex_idx}
+            # When using an embedded baseColorTexture, keep factor white unless caller tinted it.
+            if spec.base_color_hex.upper() == IRIS_COLOR_HEX.upper():
+                pbr_def["baseColorFactor"] = [1.0, 1.0, 1.0, float(spec.base_color_alpha)]
+
+        mat_def: dict[str, Any] = {
+            "name": f"{spec.name}_mat",
+            "pbrMetallicRoughness": pbr_def,
+            "doubleSided": spec.double_sided,
+        }
+        if spec.alpha_mode is not None:
+            mat_def["alphaMode"] = spec.alpha_mode
+        materials.append(mat_def)
 
         primitive: dict[str, Any] = {
             "attributes": attributes,
@@ -1435,6 +2138,7 @@ def write_glb(output_path: Path, nodes: list[NodeSpec], generator_label: str = "
         if spec.morph_targets is not None:
             target_names: list[str] = []
             targets_list: list[dict[str, int]] = []
+            target_weights: list[float] = []
             for key in MORPH_TARGET_KEYS:
                 if key not in spec.morph_targets:
                     raise KeyError(f"{spec.name}: missing morph target key {key}")
@@ -1448,9 +2152,23 @@ def write_glb(output_path: Path, nodes: list[NodeSpec], generator_label: str = "
                 t_norm_acc = add_accessor(dn32, "VEC3", COMPONENT_FLOAT, ARRAY_BUFFER, include_minmax=True)
                 targets_list.append({"POSITION": t_pos_acc, "NORMAL": t_norm_acc})
                 target_names.append(key)
+                target_weights.append(0.5)
+
+            if spec.extra_morph_targets:
+                for extra_key, (dp, dn, init_w) in spec.extra_morph_targets.items():
+                    dp32 = np.ascontiguousarray(dp, dtype=np.float32)
+                    dn32 = np.ascontiguousarray(dn, dtype=np.float32)
+                    assert dp32.shape == positions.shape, f"{spec.name}.{extra_key}: position delta shape mismatch"
+                    assert dn32.shape == normals.shape, f"{spec.name}.{extra_key}: normal delta shape mismatch"
+                    assert np.all(np.isfinite(dp32)) and np.all(np.isfinite(dn32)), f"{spec.name}.{extra_key}: non-finite delta"
+                    t_pos_acc = add_accessor(dp32, "VEC3", COMPONENT_FLOAT, ARRAY_BUFFER, include_minmax=True)
+                    t_norm_acc = add_accessor(dn32, "VEC3", COMPONENT_FLOAT, ARRAY_BUFFER, include_minmax=True)
+                    targets_list.append({"POSITION": t_pos_acc, "NORMAL": t_norm_acc})
+                    target_names.append(extra_key)
+                    target_weights.append(float(init_w))
 
             primitive["targets"] = targets_list
-            mesh_def["weights"] = [0.5] * len(target_names)
+            mesh_def["weights"] = target_weights
             mesh_def["extras"] = {"targetNames": target_names}
 
         if spec.extras:
@@ -1483,6 +2201,12 @@ def write_glb(output_path: Path, nodes: list[NodeSpec], generator_label: str = "
         "bufferViews": buffer_views,
         "buffers": [{"byteLength": len(bin_chunks)}],
     }
+    if images:
+        gltf_doc["images"] = images
+    if samplers:
+        gltf_doc["samplers"] = samplers
+    if textures:
+        gltf_doc["textures"] = textures
 
     json_bytes = json.dumps(gltf_doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     json_pad = (-len(json_bytes)) % 4
@@ -1616,14 +2340,24 @@ def generate_all(assets_dir: Path) -> None:
     assets_dir.mkdir(parents=True, exist_ok=True)
     thumbs_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Base avatar (body_mesh + face_mesh + eyes_mesh)
-    body_base, body_targets, face_base, face_targets, eyes_base, eyes_targets = build_avatar_base()
+    # 1. Base avatar (high-density anatomical digital human, 9 named meshes)
+    bundle = build_avatar_base()
+    body_base, body_targets = bundle.body
+    face_base, face_targets = bundle.face
+    head_back_base, head_back_targets = bundle.head_back
+    sclera_base, sclera_targets = bundle.eyes_sclera
+    iris_base, iris_targets = bundle.eyes_iris
+    cornea_base, cornea_targets = bundle.eyes_cornea
+    eyelids_base, eyelids_targets, (blink_dp, blink_dn) = bundle.eyelids
+    brows_base, brows_targets = bundle.eyebrows
+    lashes_base, lashes_targets = bundle.eyelashes
+
     avatar_nodes = [
         NodeSpec(
             name="body_mesh",
             part=body_base,
             base_color_hex=SKIN_COLOR_HEX,
-            roughness=0.62,
+            roughness=0.60,
             metalness=0.0,
             morph_targets=body_targets,
             double_sided=False,
@@ -1632,19 +2366,78 @@ def generate_all(assets_dir: Path) -> None:
             name="face_mesh",
             part=face_base,
             base_color_hex=SKIN_COLOR_HEX,
-            roughness=0.58,
+            roughness=0.56,
             metalness=0.0,
             morph_targets=face_targets,
             double_sided=False,
-            extras={"uvConvention": "gltf-top-left-origin", "makeupTarget": True},
+            extras={"uvConvention": "gltf-top-left-origin", "makeupTarget": True, "eyeV": 0.42, "mouthV": 0.72},
         ),
         NodeSpec(
-            name="eyes_mesh",
-            part=eyes_base,
-            base_color_hex=EYE_COLOR_HEX,
+            name="head_back_mesh",
+            part=head_back_base,
+            base_color_hex=SKIN_COLOR_HEX,
+            roughness=0.60,
+            metalness=0.0,
+            morph_targets=head_back_targets,
+            double_sided=False,
+            extras={"uvConvention": "continuous-wrap-side-back", "headBackTarget": True},
+        ),
+        NodeSpec(
+            name="eyes_sclera_mesh",
+            part=sclera_base,
+            base_color_hex=SCLERA_COLOR_HEX,
+            roughness=0.22,
+            metalness=0.0,
+            morph_targets=sclera_targets,
+            double_sided=False,
+        ),
+        NodeSpec(
+            name="eyes_iris_mesh",
+            part=iris_base,
+            base_color_hex=IRIS_COLOR_HEX,
             roughness=0.16,
-            metalness=0.05,
-            morph_targets=eyes_targets,
+            metalness=0.02,
+            morph_targets=iris_targets,
+            double_sided=False,
+            embedded_png_bytes=bundle.iris_png,
+        ),
+        NodeSpec(
+            name="eyes_cornea_mesh",
+            part=cornea_base,
+            base_color_hex=CORNEA_COLOR_HEX,
+            roughness=0.03,
+            metalness=0.0,
+            morph_targets=cornea_targets,
+            double_sided=False,
+            base_color_alpha=0.14,
+            alpha_mode="BLEND",
+        ),
+        NodeSpec(
+            name="eyelids_mesh",
+            part=eyelids_base,
+            base_color_hex=EYELID_COLOR_HEX,
+            roughness=0.54,
+            metalness=0.0,
+            morph_targets=eyelids_targets,
+            extra_morph_targets={"morph_blink": (blink_dp, blink_dn, 0.0)},
+            double_sided=True,
+        ),
+        NodeSpec(
+            name="eyebrows_mesh",
+            part=brows_base,
+            base_color_hex=EYEBROW_COLOR_HEX,
+            roughness=0.78,
+            metalness=0.0,
+            morph_targets=brows_targets,
+            double_sided=False,
+        ),
+        NodeSpec(
+            name="eyelashes_mesh",
+            part=lashes_base,
+            base_color_hex=EYELASH_COLOR_HEX,
+            roughness=0.52,
+            metalness=0.0,
+            morph_targets=lashes_targets,
             double_sided=False,
         ),
     ]
@@ -1789,18 +2582,51 @@ def verify_glb(path: Path, require_morphs: bool, require_nonzero_morphs: bool, i
 
     mesh_by_name = {m.get("name"): m for m in meshes}
     if is_avatar_base:
-        if "body_mesh" not in mesh_by_name:
-            errors.append(f"{path.name}: missing required 'body_mesh'")
-        if "face_mesh" not in mesh_by_name:
-            errors.append(f"{path.name}: missing required 'face_mesh'")
-        else:
-            face_prim = mesh_by_name["face_mesh"]["primitives"][0]
-            if "TEXCOORD_0" not in face_prim.get("attributes", {}):
-                errors.append(f"{path.name}: face_mesh missing TEXCOORD_0 UV")
+        if len(raw) > MAX_AVATAR_BASE_BYTES:
+            errors.append(f"{path.name}: file size {len(raw)} bytes exceeds 3 MB limit ({MAX_AVATAR_BASE_BYTES})")
+        for req_name in REQUIRED_AVATAR_MESH_NAMES:
+            if req_name not in mesh_by_name:
+                errors.append(f"{path.name}: missing required realistic mesh '{req_name}'")
+        for req_name in ("face_mesh", "head_back_mesh"):
+            if req_name in mesh_by_name:
+                prim0 = mesh_by_name[req_name]["primitives"][0]
+                if "TEXCOORD_0" not in prim0.get("attributes", {}):
+                    errors.append(f"{path.name}: {req_name} missing TEXCOORD_0 UV")
+                else:
+                    uvs = _read_accessor(doc, bin_data, prim0["attributes"]["TEXCOORD_0"])
+                    if float(np.min(uvs)) < -1e-4 or float(np.max(uvs)) > 1.0 + 1e-4:
+                        errors.append(f"{path.name}: {req_name} UV out of [0,1] range")
+        # Ensure all non-skin eye/brow/lash/eyelid meshes carry safe tokens
+        for m_name in mesh_by_name:
+            if m_name in ("body_mesh", "face_mesh", "head_back_mesh"):
+                continue
+            low = str(m_name).lower()
+            if not any(tok in low for tok in NON_SKIN_AVATAR_MESH_TOKENS):
+                errors.append(f"{path.name}: non-skin mesh '{m_name}' lacks MaterialCustomizer exclusion token")
+        # Verify eyelids_mesh carries non-zero morph_blink target
+        if "eyelids_mesh" in mesh_by_name:
+            el_m = mesh_by_name["eyelids_mesh"]
+            el_names = el_m.get("extras", {}).get("targetNames", [])
+            el_targets = el_m["primitives"][0].get("targets", [])
+            if "morph_blink" not in el_names:
+                errors.append(f"{path.name}: eyelids_mesh missing 'morph_blink' target")
             else:
-                uvs = _read_accessor(doc, bin_data, face_prim["attributes"]["TEXCOORD_0"])
-                if float(np.min(uvs)) < -1e-4 or float(np.max(uvs)) > 1.0 + 1e-4:
-                    errors.append(f"{path.name}: face_mesh UV out of [0,1] range")
+                b_idx = el_names.index("morph_blink")
+                dp_blink = _read_accessor(doc, bin_data, el_targets[b_idx]["POSITION"])
+                if float(np.max(np.abs(dp_blink))) <= 1e-4:
+                    errors.append(f"{path.name}: eyelids_mesh.morph_blink delta is zero")
+        # Verify eyes_cornea_mesh uses BLEND transparency
+        if "eyes_cornea_mesh" in mesh_by_name:
+            c_mat_idx = mesh_by_name["eyes_cornea_mesh"]["primitives"][0].get("material")
+            c_mat = doc["materials"][c_mat_idx] if c_mat_idx is not None else {}
+            if c_mat.get("alphaMode") != "BLEND":
+                errors.append(f"{path.name}: eyes_cornea_mesh material alphaMode should be 'BLEND'")
+        # Verify eyes_iris_mesh embeds valid PNG texture
+        if "eyes_iris_mesh" in mesh_by_name:
+            i_mat_idx = mesh_by_name["eyes_iris_mesh"]["primitives"][0].get("material")
+            i_mat = doc["materials"][i_mat_idx] if i_mat_idx is not None else {}
+            if "baseColorTexture" not in i_mat.get("pbrMetallicRoughness", {}):
+                errors.append(f"{path.name}: eyes_iris_mesh material missing embedded iris baseColorTexture")
 
     for m in meshes:
         m_name = m.get("name", "<unnamed>")

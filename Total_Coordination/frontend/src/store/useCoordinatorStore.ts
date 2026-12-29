@@ -4,7 +4,6 @@ import {
   DEFAULT_CATALOG_ITEMS,
   DEFAULT_OUTFIT_STATE,
   type AccessorySlot,
-  type AvatarJobResponse,
   type AvatarProfile,
   type BodyMeasurementsCm,
   type CameraPreset,
@@ -19,8 +18,15 @@ import {
   type UiCategoryTab,
 } from '@contracts/catalog_types';
 import {
+  DEFAULT_PHOTO_ADJUSTMENTS,
+  type MultiViewPhotoInput,
+  type PhotoProjectionAdjustments,
+  type PhotoViewAngle,
+} from '../engine/PhotoTextureMapper';
+import {
   deleteOutfit as apiDeleteOutfit,
   fetchCatalog as apiFetchCatalog,
+  isSafeCustomGlbUrl,
   listOutfits as apiListOutfits,
   saveOutfit as apiSaveOutfit,
   type ApiMode,
@@ -29,6 +35,7 @@ import {
   avatarProfileSchema,
   betasToMorphWeights,
   bodyMeasurementsSchema,
+  clamp,
   cloneAvatarProfile,
   cloneOutfitState,
   formatZodError,
@@ -40,6 +47,7 @@ import {
   outfitStateSchema,
   smplxBetasSchema,
   unitIntervalSchema,
+  type ExtendedAvatarJobResponse,
 } from '../lib/schemas';
 
 export type SidebarTab = 'wardrobe' | 'avatar' | 'outfits';
@@ -65,8 +73,11 @@ export interface CoordinatorState {
   activeSidebarTab: SidebarTab;
   activeWardrobeTab: UiCategoryTab;
   savedOutfits: SavedOutfitRecord[];
-  activeJob: AvatarJobResponse | null;
+  activeJob: ExtendedAvatarJobResponse | null;
   lastCompletedAvatarJobId: string | null;
+  photoTextures: MultiViewPhotoInput;
+  livingMotionEnabled: boolean;
+  customAvatarGlbUrl: string | null;
   isGuest: boolean;
   userEmail: string | null;
   accessToken: string | null;
@@ -97,6 +108,13 @@ export interface CoordinatorState {
   resetOutfit: () => void;
   applyOutfitState: (state: OutfitState) => boolean;
 
+  // Photo mapping & realism actions
+  setPhotoTextureUrl: (view: PhotoViewAngle, url: string | null) => void;
+  updatePhotoAdjustments: (patch: Partial<PhotoProjectionAdjustments>) => void;
+  clearPhotoTextures: () => void;
+  setLivingMotionEnabled: (enabled: boolean) => void;
+  setCustomAvatarGlbUrl: (url: string | null) => void;
+
   // UI / Viewport actions
   setCameraPreset: (preset: CameraPreset) => void;
   setActiveSidebarTab: (tab: SidebarTab) => void;
@@ -104,7 +122,7 @@ export interface CoordinatorState {
   setSceneLoading: (isLoading: boolean) => void;
   setSceneError: (message: string | null) => void;
   setApiMode: (mode: ApiMode) => void;
-  setActiveJob: (job: AvatarJobResponse | null) => void;
+  setActiveJob: (job: ExtendedAvatarJobResponse | null) => void;
   setAuthSession: (session: AuthSessionInput) => void;
   clearValidationError: () => void;
 
@@ -138,6 +156,26 @@ function validateMaterialPatch(patch: MaterialPatch): { ok: true } | { ok: false
   return { ok: true };
 }
 
+function createDefaultPhotoTextures(): MultiViewPhotoInput {
+  return {
+    frontUrl: null,
+    sideUrl: null,
+    backUrl: null,
+    adjustments: { ...DEFAULT_PHOTO_ADJUSTMENTS },
+  };
+}
+
+function revokeBlobUrl(url: string | null): void {
+  if (
+    url &&
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
   avatar: cloneAvatarProfile(DEFAULT_AVATAR_PROFILE),
   outfit: cloneOutfitState(DEFAULT_OUTFIT_STATE),
@@ -148,6 +186,9 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
   savedOutfits: [],
   activeJob: null,
   lastCompletedAvatarJobId: null,
+  photoTextures: createDefaultPhotoTextures(),
+  livingMotionEnabled: true,
+  customAvatarGlbUrl: null,
   isGuest: true,
   userEmail: null,
   accessToken: null,
@@ -467,6 +508,72 @@ export const useCoordinatorStore = create<CoordinatorState>((set, get) => ({
       lastValidationError: null,
     });
     return true;
+  },
+
+  setPhotoTextureUrl: (view, url) => {
+    const key: 'frontUrl' | 'sideUrl' | 'backUrl' =
+      view === 'front' ? 'frontUrl' : view === 'side' ? 'sideUrl' : 'backUrl';
+    const prevUrl = get().photoTextures[key];
+    if (prevUrl && prevUrl !== url) {
+      revokeBlobUrl(prevUrl);
+    }
+    set((state) => ({
+      photoTextures: {
+        ...state.photoTextures,
+        [key]: url,
+      },
+    }));
+  },
+
+  updatePhotoAdjustments: (patch) => {
+    set((state) => {
+      const current = state.photoTextures.adjustments;
+      return {
+        photoTextures: {
+          ...state.photoTextures,
+          adjustments: {
+            offsetX:
+              patch.offsetX !== undefined
+                ? clamp(patch.offsetX, -0.5, 0.5)
+                : current.offsetX,
+            offsetY:
+              patch.offsetY !== undefined
+                ? clamp(patch.offsetY, -0.5, 0.5)
+                : current.offsetY,
+            scale:
+              patch.scale !== undefined
+                ? clamp(patch.scale, 0.5, 2.0)
+                : current.scale,
+            blendStrength:
+              patch.blendStrength !== undefined
+                ? clamp(patch.blendStrength, 0.0, 1.0)
+                : current.blendStrength,
+            matchSkinTone:
+              patch.matchSkinTone !== undefined
+                ? patch.matchSkinTone
+                : current.matchSkinTone,
+          },
+        },
+      };
+    });
+  },
+
+  clearPhotoTextures: () => {
+    const current = get().photoTextures;
+    revokeBlobUrl(current.frontUrl);
+    revokeBlobUrl(current.sideUrl);
+    revokeBlobUrl(current.backUrl);
+    set({ photoTextures: createDefaultPhotoTextures() });
+  },
+
+  setLivingMotionEnabled: (enabled) => set({ livingMotionEnabled: enabled }),
+
+  setCustomAvatarGlbUrl: (url) => {
+    if (url === null) {
+      set({ customAvatarGlbUrl: null });
+      return;
+    }
+    set({ customAvatarGlbUrl: isSafeCustomGlbUrl(url) ? url.trim() : null });
   },
 
   setCameraPreset: (preset) => set({ cameraPreset: preset }),

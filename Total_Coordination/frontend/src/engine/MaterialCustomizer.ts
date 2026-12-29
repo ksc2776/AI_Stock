@@ -6,6 +6,11 @@ export interface PartMaterialOptions {
   metalness?: number;
 }
 
+export interface RealisticSkinMaps {
+  bumpMap?: THREE.Texture | null;
+  roughnessMap?: THREE.Texture | null;
+}
+
 export interface DisposeObject3DOptions {
   /** true로 설정하면 userData.externalTexture === true 인 텍스처도 해제한다 (기본값: false) */
   disposeExternalTextures?: boolean;
@@ -14,13 +19,24 @@ export interface DisposeObject3DOptions {
 }
 
 const FACE_MESH_PATTERN = /(^face_mesh$|face|head)/i;
-const NON_SKIN_MESH_PATTERN = /(^eyes_mesh$|eye|pupil|iris|cornea|teeth)/i;
+const HEAD_BACK_MESH_PATTERN = /head_back/i;
+const NON_SKIN_MESH_PATTERN =
+  /(^eyes_mesh$|eye|pupil|iris|cornea|sclera|brow|lash|eyelid|teeth|head_back)/i;
 const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+const WARM_SSS_SHEEN_COLOR = '#f2b09a';
 
 /**
  * 최초 1회 클론된 머티리얼을 추적해 공유 원본 오염 및 중복 클론을 방지한다.
  */
 const clonedMaterials = new WeakSet<THREE.Material>();
+
+/**
+ * MeshStandardMaterial -> MeshPhysicalMaterial 업그레이드 결과 캐시 (메시별 중복 생성 방지).
+ */
+const upgradedPhysicalMaterials = new WeakMap<
+  THREE.Material,
+  THREE.MeshPhysicalMaterial
+>();
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) {
@@ -35,8 +51,12 @@ function isValidHexColor(colorHex: string): boolean {
 
 /**
  * 노드가 얼굴/헤드 메이크업 대상 메시인지 판별한다.
+ * `head_back_mesh`는 별도 후면/측면 텍스처를 사용하므로 제외한다.
  */
 export function isFaceMesh(object: THREE.Object3D): boolean {
+  if (HEAD_BACK_MESH_PATTERN.test(object.name)) {
+    return false;
+  }
   return FACE_MESH_PATTERN.test(object.name);
 }
 
@@ -50,6 +70,44 @@ export function ensureClonedMaterial<T extends THREE.Material>(material: T): T {
   const cloned = material.clone() as T;
   clonedMaterials.add(cloned);
   return cloned;
+}
+
+function ensurePhysicalMaterial(material: THREE.Material): THREE.MeshPhysicalMaterial {
+  if (material instanceof THREE.MeshPhysicalMaterial) {
+    return ensureClonedMaterial(material);
+  }
+  const existing = upgradedPhysicalMaterials.get(material);
+  if (existing) {
+    return existing;
+  }
+
+  const phys = new THREE.MeshPhysicalMaterial({
+    name: material.name,
+    side: material.side,
+    transparent: material.transparent,
+    opacity: material.opacity,
+    depthWrite: material.depthWrite,
+  });
+
+  if (material instanceof THREE.MeshStandardMaterial) {
+    phys.color.copy(material.color);
+    phys.roughness = material.roughness;
+    phys.metalness = material.metalness;
+    phys.map = material.map;
+    phys.normalMap = material.normalMap;
+    phys.bumpMap = material.bumpMap;
+    phys.roughnessMap = material.roughnessMap;
+    phys.aoMap = material.aoMap;
+    phys.emissive.copy(material.emissive);
+    phys.emissiveIntensity = material.emissiveIntensity;
+  } else if (material instanceof THREE.MeshBasicMaterial) {
+    phys.color.copy(material.color);
+    phys.map = material.map;
+  }
+
+  clonedMaterials.add(phys);
+  upgradedPhysicalMaterials.set(material, phys);
+  return phys;
 }
 
 function mapMeshMaterials(
@@ -164,6 +222,141 @@ export function applySkinTone(
         return material;
       }
       return rawMaterial;
+    });
+  });
+}
+
+/**
+ * 피부 대상 메시에 MeshPhysicalMaterial SSS(Subsurface Scattering) 근사 속성과
+ * 절차적 미세 피부결 bumpMap/roughnessMap을 적용한다.
+ */
+export function applyRealisticSkinMaterial(
+  root: THREE.Object3D,
+  skinToneHex: string,
+  maps?: RealisticSkinMaps | null,
+  excludeFaceMesh = false,
+): void {
+  const validHex = isValidHexColor(skinToneHex) ? skinToneHex : null;
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) {
+      return;
+    }
+    if (NON_SKIN_MESH_PATTERN.test(node.name)) {
+      return;
+    }
+    if (excludeFaceMesh && isFaceMesh(node)) {
+      return;
+    }
+
+    mapMeshMaterials(node, (rawMaterial) => {
+      const material = ensurePhysicalMaterial(rawMaterial);
+      if (validHex) {
+        material.color.set(validHex);
+      }
+      material.metalness = 0.0;
+      material.roughness = 0.56;
+      material.sheen = 0.36;
+      material.sheenRoughness = 0.68;
+      material.sheenColor.set(WARM_SSS_SHEEN_COLOR);
+      material.clearcoat = 0.08;
+      material.clearcoatRoughness = 0.52;
+      material.bumpMap = maps?.bumpMap ?? null;
+      material.bumpScale = 0.0024;
+      material.roughnessMap = maps?.roughnessMap ?? null;
+      material.needsUpdate = true;
+      return material;
+    });
+  });
+}
+
+/**
+ * 다층 사실적 눈 메시(공막/홍채/각막)에 전용 물리 머티리얼을 적용한다.
+ */
+export function applyRealisticEyeMaterials(root: THREE.Object3D): void {
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) {
+      return;
+    }
+    const name = node.name;
+    if (/sclera/i.test(name)) {
+      mapMeshMaterials(node, (rawMaterial) => {
+        const mat = ensurePhysicalMaterial(rawMaterial);
+        mat.color.set('#f1ece7');
+        mat.metalness = 0.0;
+        mat.roughness = 0.24;
+        mat.clearcoat = 0.32;
+        mat.clearcoatRoughness = 0.14;
+        mat.sheen = 0.0;
+        mat.needsUpdate = true;
+        return mat;
+      });
+    } else if (/iris/i.test(name)) {
+      mapMeshMaterials(node, (rawMaterial) => {
+        const mat = ensurePhysicalMaterial(rawMaterial);
+        if (!mat.map) {
+          mat.color.set('#3a2518');
+        }
+        mat.metalness = 0.04;
+        mat.roughness = 0.18;
+        mat.clearcoat = 0.6;
+        mat.clearcoatRoughness = 0.08;
+        mat.needsUpdate = true;
+        return mat;
+      });
+    } else if (/cornea/i.test(name)) {
+      mapMeshMaterials(node, (rawMaterial) => {
+        const mat = ensurePhysicalMaterial(rawMaterial);
+        mat.color.set('#ffffff');
+        mat.transparent = true;
+        mat.opacity = 0.16;
+        mat.depthWrite = false;
+        mat.metalness = 0.0;
+        mat.roughness = 0.03;
+        mat.clearcoat = 1.0;
+        mat.clearcoatRoughness = 0.02;
+        mat.reflectivity = 1.0;
+        mat.needsUpdate = true;
+        return mat;
+      });
+    }
+  });
+}
+
+/**
+ * `head_back_mesh`에 측면/뒷면 사진 합성 CanvasTexture를 바인딩하거나 해제한다.
+ */
+export function applyHeadBackTexture(
+  root: THREE.Object3D,
+  texture: THREE.CanvasTexture | null,
+  fallbackSkinToneHex?: string,
+): void {
+  const validFallback =
+    fallbackSkinToneHex && isValidHexColor(fallbackSkinToneHex)
+      ? fallbackSkinToneHex
+      : null;
+
+  root.traverse((node) => {
+    if (!(node instanceof THREE.Mesh) || !HEAD_BACK_MESH_PATTERN.test(node.name)) {
+      return;
+    }
+
+    mapMeshMaterials(node, (rawMaterial) => {
+      if (!isStandardOrPhysicalMaterial(rawMaterial)) {
+        return rawMaterial;
+      }
+      const mat = ensureClonedMaterial(rawMaterial);
+      if (texture) {
+        mat.map = texture;
+        mat.color.set('#ffffff');
+      } else {
+        mat.map = null;
+        if (validFallback) {
+          mat.color.set(validFallback);
+        }
+      }
+      mat.needsUpdate = true;
+      return mat;
     });
   });
 }

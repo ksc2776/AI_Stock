@@ -8,13 +8,21 @@ import {
   type ReactNode,
 } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, OrbitControls } from '@react-three/drei';
 import type {
   CameraPreset,
   SceneCanvasProps,
 } from '@contracts/catalog_types';
+import type { MultiViewPhotoInput } from './PhotoTextureMapper';
 import { AvatarRig } from './AvatarRig';
+
+export interface ExtendedSceneCanvasProps extends SceneCanvasProps {
+  photoTextures?: MultiViewPhotoInput | null;
+  livingMotionEnabled?: boolean;
+  customAvatarGlbUrl?: string | null;
+}
 
 interface CameraPresetConfig {
   position: readonly [number, number, number];
@@ -126,19 +134,58 @@ function CameraController({ cameraPreset }: CameraControllerProps) {
   );
 }
 
+/**
+ * 절차적 스튜디오 IBL 환경맵(PMREMGenerator + RoomEnvironment).
+ * 언마운트 시 RenderTarget/RoomEnvironment/PMREMGenerator를 안전하게 dispose한다.
+ */
+function StudioEnvironment() {
+  const { gl, scene } = useThree();
+
+  useEffect(() => {
+    let pmremGenerator: THREE.PMREMGenerator | null = null;
+    let roomEnv: RoomEnvironment | null = null;
+    let envRenderTarget: THREE.WebGLRenderTarget | null = null;
+    const previousEnvironment = scene.environment;
+    const previousIntensity = scene.environmentIntensity;
+
+    try {
+      pmremGenerator = new THREE.PMREMGenerator(gl);
+      pmremGenerator.compileEquirectangularShader();
+      roomEnv = new RoomEnvironment();
+      envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+      scene.environment = envRenderTarget.texture;
+      scene.environmentIntensity = 0.72;
+    } catch {
+      // headless/제한된 WebGL 환경에서는 기본 조명으로 안전 폴백
+    }
+
+    return () => {
+      scene.environment = previousEnvironment;
+      scene.environmentIntensity = previousIntensity;
+      envRenderTarget?.dispose();
+      roomEnv?.dispose();
+      pmremGenerator?.dispose();
+    };
+  }, [gl, scene]);
+
+  return null;
+}
+
 function StudioLightingAndStage() {
   return (
     <>
       <color attach="background" args={['#0e1118']} />
       <fog attach="fog" args={['#0e1118', 6.5, 14]} />
 
-      {/* 스튜디오 3점 조명 (Key + Fill + Rim) + Hemisphere */}
-      <hemisphereLight args={['#f8fafc', '#1e2433', 0.58]} />
+      <StudioEnvironment />
+
+      {/* 시네마틱 스튜디오 3점 조명 (Warm Key + Soft Warm/Cool Fill + Crisp Rim) + Hemisphere */}
+      <hemisphereLight args={['#f8fafc', '#2a2420', 0.55]} />
 
       <directionalLight
-        position={[3.0, 5.2, 4.0]}
-        intensity={1.65}
-        color="#fffaf2"
+        position={[3.0, 5.0, 4.2]}
+        intensity={1.85}
+        color="#fff4e4"
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
@@ -152,15 +199,15 @@ function StudioLightingAndStage() {
       />
 
       <directionalLight
-        position={[-3.4, 2.6, 2.4]}
-        intensity={0.68}
-        color="#dbeafe"
+        position={[-3.4, 2.5, 2.6]}
+        intensity={0.78}
+        color="#f5e6d8"
       />
 
       <directionalLight
-        position={[0.0, 3.6, -3.5]}
-        intensity={0.95}
-        color="#e0e7ff"
+        position={[0.0, 3.6, -3.6]}
+        intensity={1.15}
+        color="#dbeafe"
       />
 
       {/* 스튜디오 페데스탈 바닥 (그림자 수신) */}
@@ -268,9 +315,12 @@ export function SceneCanvas({
   catalog,
   cameraPreset,
   baseAvatarUrl,
+  photoTextures,
+  livingMotionEnabled = true,
+  customAvatarGlbUrl,
   onLoadingChange,
   onError,
-}: SceneCanvasProps) {
+}: ExtendedSceneCanvasProps) {
   const [contextLost, setContextLost] = useState(false);
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
   const onErrorRef = useRef(onError);
@@ -319,7 +369,7 @@ export function SceneCanvas({
           gl={{
             antialias: true,
             toneMapping: THREE.ACESFilmicToneMapping,
-            toneMappingExposure: 1.05,
+            toneMappingExposure: 1.02,
           }}
           onCreated={({ gl }) => {
             const domElement = gl.domElement;
@@ -353,6 +403,9 @@ export function SceneCanvas({
             outfit={outfit}
             catalog={catalog}
             baseAvatarUrl={baseAvatarUrl}
+            photoTextures={photoTextures}
+            livingMotionEnabled={livingMotionEnabled}
+            customAvatarGlbUrl={customAvatarGlbUrl}
             onLoadingChange={onLoadingChange}
             onError={onError}
           />

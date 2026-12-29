@@ -1,44 +1,61 @@
 # Current Development Plan
-- 목표: 승인된 **안 2 (확장성 중심형)** — Supabase 사용자 JWT 직통 RLS 패스스루, Phase 4 LOW 권고 3건 해소(프로덕션 `userId` 폴백 차단, 원격 Private Storage 스트리밍 크기 상한, 원격 `delete_outfit` `200 []` 정합성), 운영 하드닝(슬라이딩 윈도우 레이트 리밋, `X-Request-ID` 추적, 구조화 JSON 로깅, 보안 응답 헤더, 프론트엔드 429 안내) 구현 및 검증.
-- 현재 단계: Phase 4 완료
+- 목표: 승인된 **안 3 (확장성 중심형)** — 리얼리스틱 3D 디지털 휴먼(`avatar_base.glb`), 생동감 모션(호흡·비주기적 눈 깜빡임·미세 시선/아이들), 정면/측면/뒷면 3면 사진 매핑 및 웹캠 캡처 UI, Pluggable 3D 복원 프로바이더 어댑터(`local_smplx` / `external_http`) 구현 및 교차 검증.
+- 현재 단계: 병렬 구현 진행 (Phase 2)
 
-## 1. 변경 범위 (Target Files)
+## 1. 워커별 소유 범위 및 변경 대상 (Target Files)
 
-### 환경변수 템플릿 & 설정 & 로깅/미들웨어
-- [x] `.env.example` — `SUPABASE_ANON_KEY`, `SUPABASE_RLS_PASSTHROUGH`, 레이트 리밋, `TRUST_PROXY_HEADERS`, `LOG_FORMAT`, `LOG_LEVEL` 템플릿 추가
-- [x] `backend/app/config.py` — 신규 설정 필드 및 `is_production`, `allow_unauthenticated_user_id_fallback` 프로퍼티 추가
-- [x] `backend/app/logging_config.py` — `JsonLogFormatter` 및 `configure_logging` 신설(민감 헤더/토큰/바디 미출력)
-- [x] `backend/app/middleware.py` — `SlidingWindowRateLimiter` 및 `OperationalHardeningMiddleware`(순수 ASGI, IP 기반 레이트 리밋 버킷 강제, `X-Request-ID`, 보안 헤더, `Cache-Control: no-store`, 429 응답) 신설
-- [x] `backend/app/main.py` — `configure_logging`, `rate_limiter` 상태 주입, `OperationalHardeningMiddleware` 선등록 후 `CORSMiddleware`(4종 `expose_headers` 포함) 후등록
+### `assets-human` — 3D 디지털 휴먼 에셋 & 계획 문서
+- 소유: `scripts/generate_dummy_assets.py`, `frontend/public/assets/avatar_base.glb`, `docs/current-plan.md`
+- [x] `docs/current-plan.md` — 안 3 계획·파일 경계·체크리스트 갱신
+- [x] `scripts/generate_dummy_assets.py` — 고밀도 해부학적 디지털 휴먼(`body_mesh`, `face_mesh`, `head_back_mesh`, `eyes_sclera_mesh`, `eyes_iris_mesh`, `eyes_cornea_mesh`, `eyelids_mesh` + `morph_blink`, `eyebrows_mesh`, `eyelashes_mesh`) 생성 로직 및 `--verify` 보강
+- [x] `frontend/public/assets/avatar_base.glb` — 재생성 (2,669.6 KB <= 3 MB, 9 메시 / 15,038 정점 / 27,728 삼각형, 기존 11개 카탈로그 GLB/SVG `--verify` PASS)
 
-### 인증·RLS 패스스루·LOW 권고 3건 해소
-- [x] `backend/app/deps.py` — `AuthContext`, `get_auth_context`(`APP_ENV=production`·Supabase 미설정 시 비검증 JWT 401 차단), `require_auth_context_when_supabase_configured`, `resolve_effective_user_id` 추가(기존 의존성 하위 호환 유지)
-- [x] `backend/app/services/supabase_client.py` — RLS 패스스루 `_headers`, `resolve_user_id_from_token` anon 키 우선 사용, `download_private_image` 스트리밍 크기 상한(LOW-2, `aiter_bytes()` 즉시 중단), `delete_outfit` `200 []` 정합성(LOW-3)
-- [x] `backend/app/services/job_queue.py` — `access_token` 선택적 전달(미지정 시 기존 스파이 호환을 위해 키워드 생략), `process_job` `user_id` 전달
-- [x] `backend/app/routers/avatars.py` — `AuthContext`·`resolve_effective_user_id` 적용 및 검증된 `access_token` 조건부 전달
-- [x] `backend/app/routers/outfits.py` — `AuthContext`·`resolve_effective_user_id` 적용 및 `access_token` 전달
+### `engine-realism` — R3F/Three.js 리얼리스틱 렌더링 엔진
+- 소유: `frontend/src/engine/**`
+- [ ] `frontend/src/engine/PhotoTextureMapper.ts` — 3면 사진 UV 페더링·타원 마스크·피부톤 자동 밸런싱 합성 + 절차적 피부 bump/roughness 맵 생성·해제
+- [ ] `frontend/src/engine/MakeupCompositor.ts` — 기본 사실적 입체 명암 + 정면 사진 베이스 위 메이크업 레이어 블렌딩(기존 2-인자 호환)
+- [ ] `frontend/src/engine/MaterialCustomizer.ts` — `NON_SKIN_MESH_PATTERN` 확장, `MeshPhysicalMaterial` SSS 근사, 다층 눈 재질, `head_back_mesh` 텍스처 바인딩
+- [ ] `frontend/src/engine/SceneCanvas.tsx` — `ExtendedSceneCanvasProps`, IBL(`PMREMGenerator`), `ACESFilmicToneMapping`, 3점 조명
+- [ ] `frontend/src/engine/AvatarRig.tsx` — 생동감 모션(호흡/`morph_blink`/아이들), 3면 사진 텍스처 반영, `customAvatarGlbUrl` 안전 로드·폴백
+- [ ] `frontend/src/engine/__tests__/engine.test.ts` — 기존 14개 유지 + 신규 리얼리즘·누수 방지 테스트
 
-### Frontend 429 안내 & Tests
-- [x] `frontend/src/lib/api.ts` — `buildHttpError` HTTP 429 한국어 안내 메시지 분기 추가
-- [x] `backend/tests/test_security_and_contracts.py` — RLS 패스스루, LOW-1/2/3, 레이트 리밋/CORS `expose_headers`/보안 헤더/`X-Request-ID`/로그 비노출, 무작위 Bearer 우회 차단, 프로덕션 비검증 JWT 401, XFF 스푸핑 방어, 비숫자 `Content-Length` + Storage 3종 RLS 헤더 검증 테스트 추가
-- [x] `frontend/src/features/__tests__/AppPanels.test.tsx` — HTTP 429 한국어 안내 메시지 검증 테스트 추가
+### `backend-multiview` — 백엔드 3면 사진 분석 & Pluggable 복원 프로바이더
+- 소유: `backend/**`, `.env.example`
+- [ ] `backend/app/config.py`, `.env.example` — `RECONSTRUCTION_PROVIDER`, `EXTERNAL_RECON_API_URL`, `EXTERNAL_RECON_API_KEY`, `EXTERNAL_RECON_TIMEOUT_SECONDS`
+- [ ] `backend/app/schemas/avatar.py` — `PhotoViewAngle`, `MultiViewAnalysisSummary`, `ReconstructionProviderInfo`, `AvatarJobResponse` 확장 (`AvatarProfile` 무수정)
+- [ ] `backend/app/services/smplx_pipeline.py` — NumPy/Pillow 기반 `analyze_multiview_photos`
+- [ ] `backend/app/services/reconstruction_providers.py` — `LocalSmplxProvider`, `ExternalHttpReconstructionProvider` (`https://`·SSRF 차단·폴백)
+- [ ] `backend/app/routers/avatars.py`, `backend/app/services/job_queue.py` — 3면 멀티파트 업로드, `GET /api/v1/avatars/providers`, Private Storage 다중 파일 저장
+- [ ] `backend/tests/test_multiview_and_providers.py` — 3면 분석·프로바이더·SSRF 차단·폴백 테스트
 
-## 2. 구현 및 검증 체크리스트
-- [x] 구현 및 테스트 추가 완료 (`Phase 2 Coder`, `flash`)
-- [x] 에셋/가중치/백엔드/프론트엔드 전체 기계적 검증 통과 (`Phase 3 Tester`, `flash`)
-- [x] 보안/품질/계약 무결성 최종 감사 통과 (`Phase 4 Reviewer`, `pro`)
+### `ui-capture` — 프론트엔드 3면 웹캠 촬영·업로드·매핑 UI
+- 소유: `frontend/src/features/**`, `frontend/src/store/**`, `frontend/src/lib/**`, `frontend/src/App.tsx`
+- [ ] `frontend/src/store/useCoordinatorStore.ts` — `photoTextures`, `livingMotionEnabled`, `customAvatarGlbUrl` 상태·액션
+- [ ] `frontend/src/lib/schemas.ts`, `frontend/src/lib/api.ts` — 프로바이더 스키마/조회, 3면 업로드 및 클라이언트 리사이즈/압축 헬퍼
+- [ ] `frontend/src/features/avatar-setup/CameraCaptureModal.tsx` — Portal 모달, 3면 SVG 가이드, 3초 타이머, 트랙 `.stop()` 정리
+- [ ] `frontend/src/features/avatar-setup/AvatarSetupPanel.tsx` — 3면 촬영/업로드 카드, 얼굴 매핑 미세 보정, 프로바이더 선택, 복원 분석 요약
+- [ ] `frontend/src/App.tsx` — `SceneCanvas` 연동 및 생동감 ON/OFF 토글
+- [ ] `frontend/src/features/__tests__/MultiViewCapture.test.tsx` — 신규 UI/스토어/카메라 오류 안내 테스트
 
-## 3. 결정 사항 및 제약
+### `qa-verifier` — 읽기 전용 최종 교차 검증
+- [ ] 파일 경계·시크릿 점검 (`shared/contracts/*` 무수정, `.env`/가중치 미포함)
+- [ ] 에셋/가중치/백엔드/프론트엔드 통합 검증 재실행
+- [ ] 보안·메모리 누수·타입 안전성 코드 리뷰
+
+## 2. 결정 사항 및 제약
 - `shared/contracts/*` 및 워크스페이스 외부(`../`) 파일 수정 금지.
-- `git commit` / `git push` 실행 금지(사용자 승인 전 보류).
+- `git commit` / `git push` / 프로덕션 배포 명령 실행 금지(사용자 최종 승인 전 보류).
 - `@ts-ignore`, `eslint-disable`, `any` 우회, 시크릿 하드코딩, 기존 테스트 어서션 수정/약화 금지.
-- 기존 테스트 스파이 호환: `supabase.is_configured=False` 시 `access_token=None` 유지, `avatars.py`/`job_queue.py`는 `access_token is not None`일 때만 `access_token=...` 키워드 인자 전달.
-- Starlette 미들웨어 순서: `OperationalHardeningMiddleware`를 `CORSMiddleware`보다 먼저 등록해 429 응답에도 CORS 헤더 포함 보장.
+- 모든 비-피부 아바타 메시 이름에 `eye`/`iris`/`cornea`/`sclera`/`brow`/`lash`/`eyelid`/`head_back` 포함시켜 `MaterialCustomizer`가 피부톤으로 덮어쓰지 않도록 보장.
+- `face_mesh` 전면 UV 규약: `u ∈ [0,1]` 중앙 얼굴, `v ∈ [0,1]` 정수리(0)~턱(1), 눈 `v ≈ 0.42`, 입 `v ≈ 0.72`.
+- `body_mesh`는 기존 5개 MorphTarget(`morph_chest_scale`, `morph_waist_scale`, `morph_hip_scale`, `morph_shoulder_width`, `morph_height_scale`) 100% 유지.
+- `avatar_base.glb` 총 용량 3 MB 이하 유지, 기존 11개 카탈로그 GLB/SVG와 좌표계·부착 슬롯 호환성 유지.
+- `EXTERNAL_RECON_API_KEY`·외부 내부 URL은 응답/로그/프론트 번들에 절대 노출하지 않음; `customAvatarGlbUrl`은 `https://` 및 사설/루프백 IP SSRF 차단 적용.
 - Windows PowerShell 5.1 기준 `&&`/`||` 대신 `;`과 `$LASTEXITCODE` 체크 사용.
 
-## 4. 검증 결과 요약
-- 에셋/가중치: `generate_dummy_assets.py --verify` PASS (12 GLB, 11 SVG), `verify_smplx_weights.py --synthetic` PASS (`effectiveMode=mock`, `maeCm=0.0210`).
-- 백엔드: `$env:INFERENCE_MODE='mock'; pytest backend/tests -v` PASS (**62 passed**, 1 warning, 7.10s), `ruff check backend scripts/verify_smplx_weights.py` PASS (0 errors).
-- 프론트엔드: `typecheck` PASS, `lint` PASS, `vitest --run` PASS (3 files, **31 passed**, 6.07s), `build` PASS (2233 modules, 6.78s).
-- Phase 4 최종 판정: **APPROVED** (CRITICAL/HIGH/MEDIUM **0건**, 비차단 LOW 1건: `SUPABASE_ANON_KEY` 미설정 시 Service Role 폴백 — 운영 배포 시 Anon 키 필수 설정 권고).
-- 계약·경계 무결성: `shared/contracts/*` 무수정, 외부 `../` 오염 없음, 기존 테스트 어서션 무약화(`git commit`/`git push` 미실행).
+## 3. 검증 계획
+- `python scripts/generate_dummy_assets.py` 및 `python scripts/generate_dummy_assets.py --verify` (`avatar_base.glb <= 3 MB`)
+- `.\backend\.venv\Scripts\python.exe scripts/verify_smplx_weights.py --synthetic`
+- `$env:INFERENCE_MODE='mock'; .\backend\.venv\Scripts\pytest.exe backend/tests -v`
+- `.\backend\.venv\Scripts\ruff.exe check backend scripts/verify_smplx_weights.py`
+- `frontend/`에서 `npm run typecheck; npm run lint; npm run test -- --run; npm run build`

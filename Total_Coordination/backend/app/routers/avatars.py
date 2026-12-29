@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import (
@@ -32,15 +33,35 @@ from app.schemas.avatar import (
     AvatarReconstructRequest,
     BodyMeasurementsCm,
     InferenceRuntimeResponse,
+    ReconstructionProviderInfo,
 )
 from app.services.job_queue import JobQueue
+from app.services.reconstruction_providers import list_provider_infos
 from app.services.smplx_pipeline import get_inference_runtime_info
 from app.services.supabase_client import SupabaseClient, validate_storage_owner_prefix
 
 router = APIRouter(prefix="/avatars", tags=["avatars"])
 
 _ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+_ALLOWED_PROVIDER_IDS = {"local_smplx", "external_http"}
 _HEX_RE = re.compile(HEX_COLOR_PATTERN)
+
+
+@dataclass(frozen=True)
+class _ParsedMultipartPayload:
+    measurements: BodyMeasurementsCm
+    image_bytes: bytes | None = None
+    image_content_type: str | None = None
+    front_bytes: bytes | None = None
+    front_content_type: str | None = None
+    side_bytes: bytes | None = None
+    side_content_type: str | None = None
+    back_bytes: bytes | None = None
+    back_content_type: str | None = None
+    skin_tone_override: str | None = None
+    user_id: UUID | None = None
+    source_image_path: str | None = None
+    provider_id: str | None = None
 
 
 def _validation_error_detail(exc: ValidationError) -> list[dict[str, object]]:
@@ -83,10 +104,48 @@ def _parse_optional_hex(raw: object) -> str | None:
     return text.upper()
 
 
+def _parse_optional_provider(raw: object) -> str | None:
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if not text:
+        return None
+    if text not in _ALLOWED_PROVIDER_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="지원하지 않는 3D 복원 프로바이더입니다. (local_smplx, external_http 허용)",
+        )
+    return text
+
+
+async def _read_validated_upload(
+    upload: UploadFile,
+    settings: Settings,
+) -> tuple[bytes, str]:
+    content_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type not in _ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="지원하지 않는 이미지 형식입니다. (jpeg, png, webp 허용)",
+        )
+    data = await upload.read(settings.max_upload_size_bytes + 1)
+    if len(data) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="업로드 이미지가 최대 허용 크기를 초과했습니다.",
+        )
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="빈 이미지 파일은 업로드할 수 없습니다.",
+        )
+    return data, content_type
+
+
 async def _parse_multipart_request(
     request: Request,
     settings: Settings,
-) -> tuple[BodyMeasurementsCm, bytes | None, str | None, str | None, UUID | None, str | None]:
+) -> _ParsedMultipartPayload:
     form = await request.form()
 
     measurements_raw = form.get("measurementsCm") or form.get("measurements_cm")
@@ -117,6 +176,7 @@ async def _parse_multipart_request(
 
     skin_tone_override = _parse_optional_hex(form.get("skinToneHex") or form.get("skin_tone_hex"))
     user_id = _parse_optional_uuid(form.get("userId") or form.get("user_id"), "userId")
+    provider_id = _parse_optional_provider(form.get("provider"))
 
     source_image_path_raw = form.get("sourceImagePath") or form.get("source_image_path")
     source_image_path: str | None = None
@@ -129,36 +189,42 @@ async def _parse_multipart_request(
             )
         source_image_path = normalized
 
-    upload = form.get("file") or form.get("image")
-    image_bytes: bytes | None = None
-    image_content_type: str | None = None
-    if isinstance(upload, UploadFile):
-        content_type = (upload.content_type or "").split(";", 1)[0].strip().lower()
-        if content_type not in _ALLOWED_IMAGE_TYPES:
-            raise HTTPException(
-                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                detail="지원하지 않는 이미지 형식입니다. (jpeg, png, webp 허용)",
-            )
-        image_bytes = await upload.read(settings.max_upload_size_bytes + 1)
-        if len(image_bytes) > settings.max_upload_size_bytes:
+    total_bytes = 0
+    max_total_bytes = settings.max_upload_size_bytes * 3
+
+    async def _consume(field_a: str, field_b: str) -> tuple[bytes | None, str | None]:
+        nonlocal total_bytes
+        upload = form.get(field_a) or form.get(field_b)
+        if not isinstance(upload, UploadFile):
+            return None, None
+        data, ctype = await _read_validated_upload(upload, settings)
+        total_bytes += len(data)
+        if total_bytes > max_total_bytes:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="업로드 이미지가 최대 허용 크기를 초과했습니다.",
+                detail="전체 업로드 이미지 크기가 최대 허용 총합을 초과했습니다.",
             )
-        if not image_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="빈 이미지 파일은 업로드할 수 없습니다.",
-            )
-        image_content_type = content_type
+        return data, ctype
 
-    return (
-        measurements,
-        image_bytes,
-        image_content_type,
-        skin_tone_override,
-        user_id,
-        source_image_path,
+    image_bytes, image_content_type = await _consume("file", "image")
+    front_bytes, front_content_type = await _consume("front_file", "frontFile")
+    side_bytes, side_content_type = await _consume("side_file", "sideFile")
+    back_bytes, back_content_type = await _consume("back_file", "backFile")
+
+    return _ParsedMultipartPayload(
+        measurements=measurements,
+        image_bytes=image_bytes,
+        image_content_type=image_content_type,
+        front_bytes=front_bytes,
+        front_content_type=front_content_type,
+        side_bytes=side_bytes,
+        side_content_type=side_content_type,
+        back_bytes=back_bytes,
+        back_content_type=back_content_type,
+        skin_tone_override=skin_tone_override,
+        user_id=user_id,
+        source_image_path=source_image_path,
+        provider_id=provider_id,
     )
 
 
@@ -176,14 +242,21 @@ async def reconstruct_avatar_endpoint(
     supabase: SupabaseClient = Depends(get_supabase_client),
     auth: AuthContext = Depends(require_auth_context_when_supabase_configured),
 ) -> AvatarJobResponse:
-    """사진(선택) 및 신체 치수로 비동기 3D 아바타 복원 Job을 생성한다."""
+    """사진(단일 또는 정면/측면/뒷면 3면) 및 신체 치수로 비동기 3D 아바타 복원 Job을 생성한다."""
     content_type = (request.headers.get("content-type") or "").lower()
 
     image_bytes: bytes | None = None
     image_content_type: str | None = None
+    front_bytes: bytes | None = None
+    front_content_type: str | None = None
+    side_bytes: bytes | None = None
+    side_content_type: str | None = None
+    back_bytes: bytes | None = None
+    back_content_type: str | None = None
     skin_tone_override: str | None = None
     user_id: UUID | None = None
     source_image_path: str | None = None
+    provider_id: str | None = None
 
     if "application/json" in content_type:
         try:
@@ -204,18 +277,25 @@ async def reconstruct_avatar_endpoint(
         source_image_path = payload.source_image_path
         skin_tone_override = payload.skin_tone_hex
         user_id = payload.user_id
+        provider_id = payload.provider
     elif (
         "multipart/form-data" in content_type
         or "application/x-www-form-urlencoded" in content_type
     ):
-        (
-            measurements,
-            image_bytes,
-            image_content_type,
-            skin_tone_override,
-            user_id,
-            source_image_path,
-        ) = await _parse_multipart_request(request, settings)
+        parsed = await _parse_multipart_request(request, settings)
+        measurements = parsed.measurements
+        image_bytes = parsed.image_bytes
+        image_content_type = parsed.image_content_type
+        front_bytes = parsed.front_bytes
+        front_content_type = parsed.front_content_type
+        side_bytes = parsed.side_bytes
+        side_content_type = parsed.side_content_type
+        back_bytes = parsed.back_bytes
+        back_content_type = parsed.back_content_type
+        skin_tone_override = parsed.skin_tone_override
+        user_id = parsed.user_id
+        source_image_path = parsed.source_image_path
+        provider_id = parsed.provider_id
     else:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -241,25 +321,61 @@ async def reconstruct_avatar_endpoint(
                 detail=str(exc),
             ) from exc
 
-    token_kwargs = {"access_token": auth.access_token} if auth.access_token is not None else {}
+    create_kwargs: dict[str, object] = {}
+    if auth.access_token is not None:
+        create_kwargs["access_token"] = auth.access_token
+    if provider_id is not None:
+        create_kwargs["provider_id"] = provider_id
+
     job = await job_queue.create_job(
         measurements,
         user_id=effective_user_id,
         source_image_path=source_image_path,
-        **token_kwargs,
+        **create_kwargs,
     )
+
+    process_kwargs: dict[str, object] = {
+        "image_bytes": image_bytes,
+        "image_content_type": image_content_type,
+        "skin_tone_override": skin_tone_override,
+        "source_image_path": source_image_path,
+        "user_id": effective_user_id,
+    }
+    if auth.access_token is not None:
+        process_kwargs["access_token"] = auth.access_token
+    if any((front_bytes, side_bytes, back_bytes)):
+        process_kwargs.update(
+            {
+                "front_bytes": front_bytes,
+                "front_content_type": front_content_type,
+                "side_bytes": side_bytes,
+                "side_content_type": side_content_type,
+                "back_bytes": back_bytes,
+                "back_content_type": back_content_type,
+            }
+        )
+    if provider_id is not None:
+        process_kwargs["provider_id"] = provider_id
+
     background_tasks.add_task(
         job_queue.process_job,
         job.job_id,
         measurements,
-        image_bytes=image_bytes,
-        image_content_type=image_content_type,
-        skin_tone_override=skin_tone_override,
-        source_image_path=source_image_path,
-        user_id=effective_user_id,
-        **token_kwargs,
+        **process_kwargs,
     )
     return job
+
+
+@router.get(
+    "/providers",
+    response_model=list[ReconstructionProviderInfo],
+    response_model_by_alias=True,
+)
+async def list_reconstruction_providers_endpoint(
+    settings: Settings = Depends(get_app_settings),
+) -> list[ReconstructionProviderInfo]:
+    """사용 가능한 3D 복원 프로바이더 목록 및 설정 여부를 반환한다 (시크릿/외부 URL 제외)."""
+    return list_provider_infos(settings)
 
 
 @router.get(

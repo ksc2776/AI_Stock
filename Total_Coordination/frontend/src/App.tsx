@@ -1,5 +1,6 @@
 import { useCallback, useEffect, type ComponentType } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Bookmark,
   Loader2,
@@ -66,6 +67,9 @@ function AtelierWorkspace() {
   const outfit = useCoordinatorStore((state) => state.outfit);
   const catalog = useCoordinatorStore((state) => state.catalog);
   const cameraPreset = useCoordinatorStore((state) => state.cameraPreset);
+  const photoTextures = useCoordinatorStore((state) => state.photoTextures);
+  const livingMotionEnabled = useCoordinatorStore((state) => state.livingMotionEnabled);
+  const customAvatarGlbUrl = useCoordinatorStore((state) => state.customAvatarGlbUrl);
   const activeSidebarTab = useCoordinatorStore((state) => state.activeSidebarTab);
   const isSceneLoading = useCoordinatorStore((state) => state.isSceneLoading);
   const sceneError = useCoordinatorStore((state) => state.sceneError);
@@ -73,6 +77,7 @@ function AtelierWorkspace() {
   const lastValidationError = useCoordinatorStore((state) => state.lastValidationError);
 
   const setCameraPreset = useCoordinatorStore((state) => state.setCameraPreset);
+  const setLivingMotionEnabled = useCoordinatorStore((state) => state.setLivingMotionEnabled);
   const setActiveSidebarTab = useCoordinatorStore((state) => state.setActiveSidebarTab);
   const setSceneLoading = useCoordinatorStore((state) => state.setSceneLoading);
   const setSceneError = useCoordinatorStore((state) => state.setSceneError);
@@ -179,6 +184,9 @@ function AtelierWorkspace() {
             catalog={catalog}
             cameraPreset={cameraPreset}
             baseAvatarUrl={BASE_AVATAR_URL}
+            photoTextures={photoTextures}
+            livingMotionEnabled={livingMotionEnabled}
+            customAvatarGlbUrl={customAvatarGlbUrl}
             onLoadingChange={setSceneLoading}
             onError={setSceneError}
           />
@@ -242,7 +250,7 @@ function AtelierWorkspace() {
             </p>
           </div>
 
-          {/* 하단 플로팅 카메라 프리셋 */}
+          {/* 하단 플로팅 카메라 프리셋 + 생동감 모션 토글 */}
           <div
             role="group"
             aria-label="카메라 프리셋"
@@ -266,6 +274,21 @@ function AtelierWorkspace() {
                 </button>
               );
             })}
+            <span className="mx-0.5 h-4 w-px bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              aria-pressed={livingMotionEnabled}
+              aria-label="생동감 모션 토글"
+              onClick={() => setLivingMotionEnabled(!livingMotionEnabled)}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                livingMotionEnabled
+                  ? 'bg-emerald-400/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-slate-200'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{livingMotionEnabled ? '생동감 ON' : '생동감 OFF'}</span>
+            </button>
           </div>
         </section>
 

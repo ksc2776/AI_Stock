@@ -18,10 +18,23 @@ import {
   SLOT_ANCHOR_HEIGHT_M,
 } from '../MorphBinder';
 import {
+  applyHeadBackTexture,
   applyPartMaterial,
+  applyRealisticEyeMaterials,
+  applyRealisticSkinMaterial,
   applySkinTone,
   disposeObject3D,
+  isFaceMesh,
 } from '../MaterialCustomizer';
+import {
+  buildFrontFacePhotoCanvas,
+  buildHeadBackTexture,
+  createProceduralSkinMaps,
+  DEFAULT_PHOTO_ADJUSTMENTS,
+  isSafeHttpsGlbUrl,
+  isSafePhotoUrl,
+  loadPhotoImage,
+} from '../PhotoTextureMapper';
 import {
   clearAssetCache,
   getAssetCacheStats,
@@ -684,5 +697,263 @@ describe('MakeupCompositor', () => {
     expect(textureDisposeSpy).toHaveBeenCalledTimes(1);
     expect(compositor.getTexture()).toBeNull();
     expect(compositor.update('#E8C3A9', DEFAULT_OUTFIT_STATE.makeup)).toBeNull();
+  });
+
+  it('composites an optional front photo canvas with makeup and redraws when photoVersion changes', () => {
+    const mockCtx = createMockCanvas2DContext();
+    const drawImage = vi.fn();
+    (mockCtx as unknown as { drawImage: typeof drawImage }).drawImage = drawImage;
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      (contextId: string) => {
+        if (contextId === '2d') {
+          return mockCtx as unknown as ReturnType<
+            HTMLCanvasElement['getContext']
+          >;
+        }
+        return null;
+      },
+    );
+
+    const compositor = new MakeupCompositor(512);
+    const fakePhotoCanvas = document.createElement('canvas');
+
+    const baseTex = compositor.update('#E8C3A9', DEFAULT_OUTFIT_STATE.makeup);
+    expect(baseTex).toBeInstanceOf(THREE.CanvasTexture);
+    expect(drawImage).toHaveBeenCalledTimes(0);
+
+    const photoTex1 = compositor.update(
+      '#E8C3A9',
+      DEFAULT_OUTFIT_STATE.makeup,
+      fakePhotoCanvas,
+      1,
+    );
+    expect(photoTex1).toBe(baseTex);
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(compositor.getRedrawCount()).toBe(2);
+
+    // 동일 버전은 캐시 적중, 버전 증가 시 재합성
+    compositor.update('#E8C3A9', DEFAULT_OUTFIT_STATE.makeup, fakePhotoCanvas, 1);
+    expect(compositor.getRedrawCount()).toBe(2);
+
+    compositor.update('#E8C3A9', DEFAULT_OUTFIT_STATE.makeup, fakePhotoCanvas, 2);
+    expect(compositor.getRedrawCount()).toBe(3);
+    expect(drawImage).toHaveBeenCalledTimes(2);
+
+    compositor.dispose();
+  });
+});
+
+describe('PhotoTextureMapper & Realism Materials', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('exports default adjustments and validates photo/GLB URLs safely', async () => {
+    expect(DEFAULT_PHOTO_ADJUSTMENTS).toEqual({
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1.0,
+      blendStrength: 0.88,
+      matchSkinTone: true,
+    });
+
+    expect(isSafePhotoUrl('blob:http://localhost:15173/abc')).toBe(true);
+    expect(isSafePhotoUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(isSafePhotoUrl('https://cdn.example.com/face.jpg')).toBe(true);
+    expect(isSafePhotoUrl('/assets/sample.png')).toBe(true);
+    expect(isSafePhotoUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafePhotoUrl('http://insecure.example.com/a.jpg')).toBe(false);
+
+    expect(isSafeHttpsGlbUrl('https://cdn.example.com/avatar.glb')).toBe(true);
+    expect(isSafeHttpsGlbUrl('http://cdn.example.com/avatar.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://localhost/avatar.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://127.0.0.1/avatar.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://192.168.0.10/avatar.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://10.0.0.5/avatar.glb')).toBe(false);
+    expect(isSafeHttpsGlbUrl('https://172.16.0.2/avatar.glb')).toBe(false);
+
+    expect(await loadPhotoImage('javascript:alert(1)')).toBeNull();
+  });
+
+  it('gracefully returns null when 2D canvas context is unavailable', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+
+    const fakeImg = { naturalWidth: 256, naturalHeight: 256 } as HTMLImageElement;
+    expect(
+      buildFrontFacePhotoCanvas(fakeImg, '#E8C3A9', DEFAULT_PHOTO_ADJUSTMENTS, 256),
+    ).toBeNull();
+    expect(
+      buildHeadBackTexture(fakeImg, fakeImg, '#E8C3A9', DEFAULT_PHOTO_ADJUSTMENTS, 256),
+    ).toBeNull();
+
+    const maps = createProceduralSkinMaps(128);
+    expect(maps.bumpMap).toBeNull();
+    expect(maps.roughnessMap).toBeNull();
+    expect(() => maps.dispose()).not.toThrow();
+  });
+
+  it('builds front feathered canvas, head_back CanvasTexture, and procedural skin maps with externalTexture flag', () => {
+    const mockCtx = createMockCanvas2DContext();
+    const drawImage = vi.fn();
+    const clearRect = vi.fn();
+    const rect = vi.fn();
+    const clip = vi.fn();
+    const putImageData = vi.fn();
+    const getImageData = vi.fn(() => ({
+      data: new Uint8ClampedArray(64 * 64 * 4).fill(210),
+    }));
+    const createImageData = vi.fn((w: number, h: number) => ({
+      data: new Uint8ClampedArray(w * h * 4),
+      width: w,
+      height: h,
+    }));
+
+    Object.assign(mockCtx, {
+      drawImage,
+      clearRect,
+      rect,
+      clip,
+      putImageData,
+      getImageData,
+      createImageData,
+    });
+
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      (contextId: string) => {
+        if (contextId === '2d') {
+          return mockCtx as unknown as ReturnType<
+            HTMLCanvasElement['getContext']
+          >;
+        }
+        return null;
+      },
+    );
+
+    const fakeImg = {
+      naturalWidth: 512,
+      naturalHeight: 640,
+      width: 512,
+      height: 640,
+    } as HTMLImageElement;
+
+    const frontCanvas = buildFrontFacePhotoCanvas(
+      fakeImg,
+      '#E8C3A9',
+      { ...DEFAULT_PHOTO_ADJUSTMENTS, matchSkinTone: true },
+      256,
+    );
+    expect(frontCanvas).toBeInstanceOf(HTMLCanvasElement);
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(getImageData).toHaveBeenCalledTimes(1);
+
+    const backTexture = buildHeadBackTexture(
+      fakeImg,
+      fakeImg,
+      '#E8C3A9',
+      DEFAULT_PHOTO_ADJUSTMENTS,
+      256,
+    );
+    expect(backTexture).toBeInstanceOf(THREE.CanvasTexture);
+    if (!backTexture) {
+      throw new Error('Expected head_back CanvasTexture');
+    }
+    expect(backTexture.colorSpace).toBe(THREE.SRGBColorSpace);
+    expect(backTexture.flipY).toBe(false);
+    expect(backTexture.userData.externalTexture).toBe(true);
+    backTexture.dispose();
+
+    const skinMaps = createProceduralSkinMaps(64);
+    expect(skinMaps.bumpMap).toBeInstanceOf(THREE.CanvasTexture);
+    expect(skinMaps.roughnessMap).toBeInstanceOf(THREE.CanvasTexture);
+    expect(skinMaps.bumpMap?.userData.externalTexture).toBe(true);
+    expect(skinMaps.roughnessMap?.userData.externalTexture).toBe(true);
+
+    const bumpDispose = vi.spyOn(skinMaps.bumpMap as THREE.CanvasTexture, 'dispose');
+    const roughDispose = vi.spyOn(
+      skinMaps.roughnessMap as THREE.CanvasTexture,
+      'dispose',
+    );
+    skinMaps.dispose();
+    skinMaps.dispose();
+    expect(bumpDispose).toHaveBeenCalledTimes(1);
+    expect(roughDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('protects non-skin meshes and applies SSS skin, layered eye, and head_back materials', () => {
+    const root = new THREE.Group();
+    const makeMesh = (name: string, color = '#ffffff') => {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(0.1, 0.1, 0.1),
+        new THREE.MeshStandardMaterial({ color }),
+      );
+      m.name = name;
+      return m;
+    };
+
+    const body = makeMesh('body_mesh');
+    const face = makeMesh('face_mesh');
+    const headBack = makeMesh('head_back_mesh');
+    const sclera = makeMesh('eyes_sclera_mesh');
+    const iris = makeMesh('eyes_iris_mesh', '#221100');
+    const cornea = makeMesh('eyes_cornea_mesh');
+    const brows = makeMesh('eyebrows_mesh', '#1f1612');
+    const lashes = makeMesh('eyelashes_mesh', '#111111');
+    const eyelids = makeMesh('eyelids_mesh', '#d8b096');
+
+    root.add(body, face, headBack, sclera, iris, cornea, brows, lashes, eyelids);
+
+    expect(isFaceMesh(face)).toBe(true);
+    expect(isFaceMesh(headBack)).toBe(false);
+
+    const fakeBump = new THREE.Texture();
+    fakeBump.userData = { externalTexture: true };
+    const fakeRough = new THREE.Texture();
+    fakeRough.userData = { externalTexture: true };
+
+    applyRealisticSkinMaterial(
+      root,
+      '#E8C3A9',
+      { bumpMap: fakeBump, roughnessMap: fakeRough },
+      true,
+    );
+
+    expect(body.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    const bodyMat = body.material as THREE.MeshPhysicalMaterial;
+    expect(bodyMat.color.getHexString()).toBe('e8c3a9');
+    expect(bodyMat.sheen).toBeGreaterThan(0);
+    expect(bodyMat.clearcoat).toBeGreaterThan(0);
+    expect(bodyMat.bumpMap).toBe(fakeBump);
+    expect(bodyMat.roughnessMap).toBe(fakeRough);
+
+    // 제외 대상 메시 보호 확인
+    expect((face.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('ffffff');
+    expect((brows.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('1f1612');
+    expect((lashes.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('111111');
+    expect((eyelids.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('d8b096');
+    expect((headBack.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('ffffff');
+
+    applyRealisticEyeMaterials(root);
+    expect(sclera.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect((sclera.material as THREE.MeshPhysicalMaterial).color.getHexString()).toBe('f1ece7');
+    expect((iris.material as THREE.MeshPhysicalMaterial).clearcoat).toBeGreaterThan(0.5);
+    const corneaMat = cornea.material as THREE.MeshPhysicalMaterial;
+    expect(corneaMat.transparent).toBe(true);
+    expect(corneaMat.depthWrite).toBe(false);
+    expect(corneaMat.clearcoat).toBe(1.0);
+
+    const headBackTex = new THREE.CanvasTexture(document.createElement('canvas'));
+    headBackTex.userData = { externalTexture: true };
+    applyHeadBackTexture(root, headBackTex, '#E8C3A9');
+    expect((headBack.material as THREE.MeshStandardMaterial).map).toBe(headBackTex);
+
+    applyHeadBackTexture(root, null, '#D9B193');
+    expect((headBack.material as THREE.MeshStandardMaterial).map).toBeNull();
+    expect((headBack.material as THREE.MeshStandardMaterial).color.getHexString()).toBe('d9b193');
+
+    disposeObject3D(root);
+    fakeBump.dispose();
+    fakeRough.dispose();
+    headBackTex.dispose();
   });
 });

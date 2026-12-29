@@ -1,4 +1,4 @@
-export { SceneCanvas } from './SceneCanvas';
+export { SceneCanvas, type ExtendedSceneCanvasProps } from './SceneCanvas';
 export { AvatarRig, type AvatarRigProps } from './AvatarRig';
 export * as AssetCache from './AssetCache';
 export {
@@ -22,14 +22,32 @@ export {
   type AttachmentSlot,
 } from './MorphBinder';
 export { MakeupCompositor } from './MakeupCompositor';
+export * as PhotoTextureMapper from './PhotoTextureMapper';
+export {
+  DEFAULT_PHOTO_ADJUSTMENTS,
+  buildFrontFacePhotoCanvas,
+  buildHeadBackTexture,
+  createProceduralSkinMaps,
+  isSafeHttpsGlbUrl,
+  isSafePhotoUrl,
+  loadPhotoImage,
+  type MultiViewPhotoInput,
+  type PhotoProjectionAdjustments,
+  type PhotoViewAngle,
+  type ProceduralSkinMaps,
+} from './PhotoTextureMapper';
 export * as MaterialCustomizer from './MaterialCustomizer';
 export {
+  applyHeadBackTexture,
   applyPartMaterial,
+  applyRealisticEyeMaterials,
+  applyRealisticSkinMaterial,
   applySkinTone,
   collectMaterialTextures,
   disposeObject3D,
   ensureClonedMaterial,
   isFaceMesh,
   type PartMaterialOptions,
+  type RealisticSkinMaps,
   type DisposeObject3DOptions,
 } from './MaterialCustomizer';

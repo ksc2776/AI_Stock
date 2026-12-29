@@ -65,6 +65,30 @@ class Settings(BaseSettings):
         le=8,
         description="동시 SMPL-X 추론 작업 최대 허용 수 (메모리/GPU 보호).",
     )
+    reconstruction_provider: Literal["local_smplx", "external_http"] = Field(
+        default="local_smplx",
+        alias="RECONSTRUCTION_PROVIDER",
+        description="기본 3D 복원 프로바이더 (local_smplx | external_http).",
+    )
+    external_recon_api_url: str | None = Field(
+        default=None,
+        alias="EXTERNAL_RECON_API_URL",
+        repr=False,
+        description="외부 HTTPS 3D 복원 API 엔드포인트 URL (사설/루프백 IP 차단).",
+    )
+    external_recon_api_key: str | None = Field(
+        default=None,
+        alias="EXTERNAL_RECON_API_KEY",
+        repr=False,
+        description="외부 3D 복원 API 인증 키 (서버 전용, 로그/응답 노출 절대 금지).",
+    )
+    external_recon_timeout_seconds: float = Field(
+        default=30.0,
+        alias="EXTERNAL_RECON_TIMEOUT_SECONDS",
+        ge=1.0,
+        le=120.0,
+        description="외부 3D 복원 API 요청 타임아웃(초).",
+    )
     max_upload_size_bytes: int = Field(
         default=10 * 1024 * 1024,
         alias="MAX_UPLOAD_SIZE_BYTES",
@@ -103,6 +127,8 @@ class Settings(BaseSettings):
         "supabase_publishable_key",
         "supabase_anon_key",
         "smplx_model_dir",
+        "external_recon_api_url",
+        "external_recon_api_key",
         mode="before",
     )
     @classmethod
@@ -111,7 +137,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("inference_mode", "log_format", mode="before")
+    @field_validator("inference_mode", "log_format", "reconstruction_provider", mode="before")
     @classmethod
     def _normalize_lowercase_literal(cls, value: object) -> object:
         if isinstance(value, str):

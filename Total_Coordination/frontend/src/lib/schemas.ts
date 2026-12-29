@@ -195,6 +195,34 @@ export const catalogItemSchema = z
   })
   .strict();
 
+export const photoViewAngleSchema = z.enum(['front', 'side', 'back']);
+
+export const multiViewAnalysisSummarySchema = z
+  .object({
+    viewsProvided: z.array(photoViewAngleSchema),
+    estimatedSkinToneHex: hexColorSchema.nullable().optional(),
+    estimatedHairColorHex: hexColorSchema.nullable().optional(),
+    silhouetteConfidence: unitIntervalSchema,
+    estimatedMeasurementsCm: bodyMeasurementsSchema.nullable().optional(),
+  })
+  .strict();
+
+export type MultiViewAnalysisSummary = z.infer<typeof multiViewAnalysisSummarySchema>;
+
+export const reconstructionProviderInfoSchema = z
+  .object({
+    id: z.string().trim().min(1),
+    name: z.string().trim().min(1),
+    kind: z.string().trim().min(1),
+    configured: z.boolean(),
+    supportsMultiView: z.boolean(),
+    supportsCustomGlb: z.boolean(),
+    description: z.string(),
+  })
+  .strict();
+
+export type ReconstructionProviderInfo = z.infer<typeof reconstructionProviderInfoSchema>;
+
 export const avatarJobStatusSchema = z.enum(['queued', 'processing', 'completed', 'failed']);
 
 export const avatarJobResponseSchema = z
@@ -203,12 +231,21 @@ export const avatarJobResponseSchema = z
     status: avatarJobStatusSchema,
     progress: z.number().finite().min(0).max(100),
     inferenceMode: inferenceModeSchema.optional(),
+    providerId: z.string().trim().min(1).nullable().optional(),
+    customAvatarGlbUrl: z.string().trim().min(1).nullable().optional(),
+    multiViewAnalysis: multiViewAnalysisSummarySchema.nullable().optional(),
     result: avatarProfileSchema.nullable().optional(),
     errorMessage: z.string().nullable().optional(),
     createdAt: z.string().datetime({ offset: true }).optional(),
     updatedAt: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
+
+export interface ExtendedAvatarJobResponse extends AvatarJobResponse {
+  providerId?: string | null;
+  customAvatarGlbUrl?: string | null;
+  multiViewAnalysis?: MultiViewAnalysisSummary | null;
+}
 
 export const savedOutfitRecordSchema = z
   .object({

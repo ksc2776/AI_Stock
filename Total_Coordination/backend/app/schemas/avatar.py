@@ -15,6 +15,9 @@ MorphWeightValue = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 
 InferenceMode = Literal["cuda", "cpu", "mock"]
 AvatarJobStatus = Literal["queued", "processing", "completed", "failed"]
+PhotoViewAngle = Literal["front", "side", "back"]
+ReconstructionProviderId = Literal["local_smplx", "external_http"]
+ReconstructionProviderKind = Literal["local", "external_http"]
 
 
 class BodyMeasurementsCm(BaseModel):
@@ -61,6 +64,46 @@ class AvatarProfile(BaseModel):
     created_at: datetime = Field(alias="createdAt")
 
 
+class MultiViewAnalysisSummary(BaseModel):
+    """정면/측면/뒷면 사진 기반 추정 외형·실루엣 분석 요약."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    views_provided: list[PhotoViewAngle] = Field(
+        default_factory=list,
+        alias="viewsProvided",
+    )
+    estimated_skin_tone_hex: HexColor = Field(alias="estimatedSkinToneHex")
+    estimated_hair_color_hex: HexColor | None = Field(
+        default=None,
+        alias="estimatedHairColorHex",
+    )
+    silhouette_confidence: float = Field(
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        alias="silhouetteConfidence",
+    )
+    estimated_measurements_cm: BodyMeasurementsCm | None = Field(
+        default=None,
+        alias="estimatedMeasurementsCm",
+    )
+
+
+class ReconstructionProviderInfo(BaseModel):
+    """클라이언트 노출용 3D 복원 프로바이더 메타 정보 (시크릿/내부 URL 제외)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    id: ReconstructionProviderId
+    name: str
+    kind: ReconstructionProviderKind
+    configured: bool
+    supports_multi_view: bool = Field(alias="supportsMultiView")
+    supports_custom_glb: bool = Field(alias="supportsCustomGlb")
+    description: str
+
+
 class AvatarReconstructRequest(BaseModel):
     """JSON 방식 아바타 복원 요청 스키마."""
 
@@ -74,6 +117,17 @@ class AvatarReconstructRequest(BaseModel):
     )
     skin_tone_hex: HexColor | None = Field(default=None, alias="skinToneHex")
     user_id: UUID | None = Field(default=None, alias="userId")
+    provider: ReconstructionProviderId | None = Field(default=None)
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip().lower()
+            return stripped or None
+        return value
 
     @field_validator("source_image_path")
     @classmethod
@@ -95,6 +149,12 @@ class AvatarJobResponse(BaseModel):
     status: AvatarJobStatus
     progress: int = Field(ge=0, le=100)
     inference_mode: InferenceMode | None = Field(default=None, alias="inferenceMode")
+    provider_id: str | None = Field(default=None, alias="providerId")
+    custom_avatar_glb_url: str | None = Field(default=None, alias="customAvatarGlbUrl")
+    multi_view_analysis: MultiViewAnalysisSummary | None = Field(
+        default=None,
+        alias="multiViewAnalysis",
+    )
     result: AvatarProfile | None = None
     error_message: str | None = Field(default=None, alias="errorMessage")
     created_at: datetime | None = Field(default=None, alias="createdAt")
